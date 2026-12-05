@@ -9,6 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+import httpx
+from qdrant_client.http.exceptions import ResponseHandlingException
+
 from ledgerlens.chunking import chunk_section
 from ledgerlens.embed import SparseVec
 from ledgerlens.models import Chunk, FilingRecord
@@ -21,6 +24,7 @@ _MAIN_ITEMS = ("1", "1A", "7")  # a split that lacks one of these has probably g
 
 
 class ChunkStore(Protocol):
+    def count(self, accession: str | None = None) -> int: ...
     def delete_accession(self, accession: str) -> None: ...
     def upsert(
         self, chunks: list[Chunk], dense: list[list[float]], sparse: list[SparseVec]
@@ -62,6 +66,15 @@ class IngestState:
             ).fetchone()
         return row is not None
 
+    def recorded_chunks(self, accession: str, collection: str) -> int | None:
+        """How many chunks the filing had when marked done, or None if it never was."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT n_chunks FROM done WHERE accession = ? AND collection = ?",
+                (accession, collection),
+            ).fetchone()
+        return None if row is None else int(row[0])
+
     def mark_done(self, accession: str, collection: str, n_chunks: int) -> None:
         with self._connect() as db:
             db.execute(
@@ -90,16 +103,28 @@ def ingest_filings(
 ) -> IngestReport:
     """Write the chunks of each filing not yet ingested into `collection` to `store`.
 
-    `store` must be the store of `collection`. A filing that fails or yields no chunks is
-    logged and left for the next run. Running out of daily quota ends the run.
+    `store` must be the store of `collection`. A filing marked as done is skipped only if
+    the store still has all its chunks. A filing that fails or yields no chunks is logged
+    and left for the next run. Running out of daily quota ends the run; a store that
+    cannot be reached raises `ResponseHandlingException`.
     """
     report = IngestReport()
     for record in records:
-        if state.is_done(record.accession, collection):
-            report.skipped += 1
-            continue
         name = f"{record.ticker} FY{record.fiscal_year} ({record.accession})"
         try:
+            recorded = state.recorded_chunks(record.accession, collection)
+            if recorded is not None:
+                stored = store.count(record.accession)
+                if stored == recorded:
+                    report.skipped += 1
+                    continue
+                # The collection was dropped or reset, or this is another server.
+                logger.warning(
+                    "%s: marked as done but the store has %d of %d chunks; ingesting it again",
+                    name,
+                    stored,
+                    recorded,
+                )
             n_chunks = _ingest_one(record, name, data_dir, store, dense, sparse)
             if n_chunks:
                 state.mark_done(record.accession, collection, n_chunks)
@@ -109,7 +134,9 @@ def ingest_filings(
                 "Already-embedded chunks are cached; re-run tomorrow to continue."
             )
             break
-        except Exception:
+        except Exception as e:
+            if _is_unreachable(e):
+                raise  # every later filing would fail too, after spending quota on it
             logger.exception("failed to ingest %s", name)
             continue
         if n_chunks:
@@ -117,6 +144,12 @@ def ingest_filings(
             report.chunks += n_chunks
             logger.info("ingested %s: %d chunks", name, n_chunks)
     return report
+
+
+def _is_unreachable(e: Exception) -> bool:
+    return isinstance(e, ResponseHandlingException) and isinstance(
+        e.source, httpx.ConnectError | httpx.ConnectTimeout
+    )
 
 
 def _ingest_one(

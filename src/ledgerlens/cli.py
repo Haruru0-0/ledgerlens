@@ -3,11 +3,14 @@
 import io
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any, NoReturn
 
 import httpx
 import typer
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Company, Settings, get_settings, load_companies, load_metric_map
@@ -97,9 +100,10 @@ def ingest(
     dense = GeminiEmbedder.from_settings(s, _cache(s))
     sparse = Bm25Embedder()
     store = QdrantStore(QdrantClient(url=s.qdrant_url), s.collection, s.embed_dim)
-    store.ensure_collection()
-    state = IngestState(s.data_dir / "ingest.db")
-    report = ingest_filings(records, s.data_dir, store, dense, sparse, state, s.collection)
+    state = IngestState(s.data_dir / "state.db")
+    with _qdrant_errors(s):
+        store.ensure_collection()
+        report = ingest_filings(records, s.data_dir, store, dense, sparse, state, s.collection)
     typer.echo(f"Collection: {s.collection}")
     typer.echo(f"Ingested: {report.ingested} filings ({report.chunks} chunks)")
     typer.echo(f"Skipped: {report.skipped} filings already ingested")
@@ -108,7 +112,7 @@ def ingest(
         typer.echo(f"Not yet ingested: {failed} filings")
         typer.echo(report.stopped_reason)
     elif failed:
-        typer.echo(f"Failed: {failed} filings (see the log above); run again to retry")
+        _fail(f"Failed: {failed} filings (see the log above); run again to retry", 1)
 
 
 @app.command()
@@ -136,7 +140,8 @@ def search(
     )
     retriever = build_retriever(s, _cache(s), mode, rerank)
     try:
-        hits = retriever.search(query, filters, k=k)
+        with _qdrant_errors(s):
+            hits = retriever.search(query, filters, k=k)
     except (DailyQuotaExceeded, RerankQuotaExceeded) as e:
         _fail(str(e), 1)
     if not hits:
@@ -172,6 +177,24 @@ def _fetch_facts(
     if not found:
         _fail(f"SEC has no company facts for any CIK of {company.ticker}.", 1)
     return merge_companyfacts(found)
+
+
+@contextmanager
+def _qdrant_errors(s: Settings) -> Iterator[None]:
+    """Turn a failure to talk to Qdrant into a message and exit code 1."""
+    where = f"{s.qdrant_url} (collection {s.collection!r})"
+    try:
+        yield
+    except ResponseHandlingException as e:
+        _fail(f"Cannot reach Qdrant at {where}: {e.source}. Is it running?", 1)
+    except UnexpectedResponse as e:
+        if e.status_code == 404:
+            _fail(
+                f"Collection {s.collection!r} does not exist at Qdrant {s.qdrant_url}. "
+                "Check --collection, or run `ledgerlens ingest` for it first.",
+                1,
+            )
+        _fail(f"Qdrant at {where} answered {e.status_code} {e.reason_phrase}.", 1)
 
 
 def _settings_for(collection: str | None) -> Settings:

@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 import duckdb
 import httpx
 import pytest
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 from typer.testing import CliRunner
 
 from ledgerlens import cli
@@ -199,6 +200,9 @@ def test_load_numbers_fails_without_writing(monkeypatch: pytest.MonkeyPatch, sta
 
 class FakeQdrantStore:
     instances: ClassVar[list["FakeQdrantStore"]] = []
+    # Shared by the instances, like a server: chunks per (collection, accession).
+    server: ClassVar[dict[tuple[str, str], int]] = {}
+    errors: ClassVar[dict[str, Exception]] = {}  # method name -> what it raises
 
     def __init__(self, client: Any, collection: str, dim: int) -> None:
         self.collection = collection
@@ -206,14 +210,26 @@ class FakeQdrantStore:
         self.log: list[str] = []
         self.instances.append(self)
 
+    def _call(self, method: str) -> None:
+        if method in self.errors:
+            raise self.errors[method]
+
     def ensure_collection(self) -> None:
+        self._call("ensure_collection")
         self.log.append("ensure")
+
+    def count(self, accession: str) -> int:
+        self._call("count")
+        return self.server.get((self.collection, accession), 0)
 
     def delete_accession(self, accession: str) -> None:
         self.log.append("delete")
+        self.server.pop((self.collection, accession), None)
 
     def upsert(self, chunks: list[Chunk], dense: Any, sparse: Any) -> None:
+        self._call("upsert")
         self.log.append("upsert")
+        self.server[(self.collection, chunks[0].accession)] = len(chunks)
 
 
 class FakeEmbedder:
@@ -236,6 +252,8 @@ class FakeEmbedder:
 def services(monkeypatch: pytest.MonkeyPatch) -> list[FakeQdrantStore]:
     """Fake everything `ingest` talks to; returns the stores it creates."""
     FakeQdrantStore.instances = []
+    monkeypatch.setattr(FakeQdrantStore, "server", {})
+    monkeypatch.setattr(FakeQdrantStore, "errors", {})
     monkeypatch.setattr(FakeEmbedder, "quota", False)
     monkeypatch.setattr(cli, "QdrantClient", lambda url: None)
     monkeypatch.setattr(cli, "QdrantStore", FakeQdrantStore)
@@ -280,7 +298,7 @@ def test_ingest_prints_the_report(
     assert "Ingested: 0" in second.output and "Skipped: 1" in second.output
     assert services[0].collection == collection and services[0].dim == 768
     assert services[0].log == ["ensure", "delete", "upsert"]
-    assert Path("data/ingest.db").exists()
+    assert Path("data/state.db").exists()
 
 
 def test_ingest_stopped_by_quota_exits_0(
@@ -294,6 +312,60 @@ def test_ingest_stopped_by_quota_exits_0(
 
     assert result.exit_code == 0, result.output
     assert "Daily quota for gemini reached" in result.output
+
+
+def unreachable() -> ResponseHandlingException:
+    return ResponseHandlingException(httpx.ConnectError("connection refused"))
+
+
+def http_error(status: int, reason: str) -> UnexpectedResponse:
+    return UnexpectedResponse(status, reason, b"{}", httpx.Headers())
+
+
+def assert_clean_failure(result: Any, *expected: str) -> None:
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output
+    for text in expected:
+        assert text in result.output
+
+
+def test_ingest_with_a_failed_filing_exits_1(
+    monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore]
+) -> None:
+    set_env(monkeypatch, GEMINI_API_KEY="test-key")
+    records = write_manifest(("AAPL", "320193", 2023), ("MSFT", "789019", 2023))
+    (Path("data") / records[0].html_path).unlink()
+
+    result = runner.invoke(cli.app, ["ingest"])
+
+    assert result.exit_code == 1, result.output
+    assert "Ingested: 1" in result.output and "Failed: 1" in result.output
+
+
+@pytest.mark.parametrize("method", ["ensure_collection", "upsert"])
+def test_ingest_with_unreachable_qdrant(
+    monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore], method: str
+) -> None:
+    set_env(monkeypatch, GEMINI_API_KEY="test-key")
+    write_manifest(("AAPL", "320193", 2023))
+    FakeQdrantStore.errors[method] = unreachable()
+
+    result = runner.invoke(cli.app, ["ingest", "--collection", "other"])
+
+    assert_clean_failure(result, "Cannot reach Qdrant", "http://127.0.0.1:1", "'other'")
+
+
+def test_ingest_rejected_by_qdrant(
+    monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore]
+) -> None:
+    set_env(monkeypatch, GEMINI_API_KEY="test-key")
+    write_manifest(("AAPL", "320193", 2023))
+    FakeQdrantStore.errors["ensure_collection"] = http_error(401, "Unauthorized")
+
+    result = runner.invoke(cli.app, ["ingest"])
+
+    assert_clean_failure(result, "401 Unauthorized", "http://127.0.0.1:1", "'chunks_fixed500'")
 
 
 class FakeRetriever:
@@ -372,6 +444,22 @@ def test_search_out_of_quota_exits_without_traceback(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert str(error) in result.output and "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (unreachable(), "Cannot reach Qdrant"),
+        (http_error(404, "Not Found"), "does not exist"),
+        (http_error(500, "Internal Server Error"), "500 Internal Server Error"),
+    ],
+)
+def test_search_with_qdrant_trouble(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, message: str
+) -> None:
+    install(monkeypatch, FakeRetriever([], error))
+    result = runner.invoke(cli.app, ["search", "q", "--collection", "nope"])
+    assert_clean_failure(result, message, "http://127.0.0.1:1", "'nope'")
 
 
 def test_search_with_cohere_but_no_key_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:

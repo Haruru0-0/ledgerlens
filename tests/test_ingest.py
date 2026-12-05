@@ -4,7 +4,9 @@ from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
+import httpx
 import pytest
+from qdrant_client.http.exceptions import ResponseHandlingException
 
 from ledgerlens.embed import SparseVec
 from ledgerlens.ingest import IngestState, ingest_filings
@@ -19,11 +21,15 @@ class FakeStore:
         self.points: dict[str, Chunk] = {}
         self.deleted: list[str] = []
         self.fail_upsert_for: set[str] = set()
+        self.upsert_error: Exception | None = None
+        self.count_errors: dict[str, Exception] = {}
 
     def upsert(
         self, chunks: list[Chunk], dense: list[list[float]], sparse: list[SparseVec]
     ) -> None:
         assert len(chunks) == len(dense) == len(sparse)
+        if self.upsert_error is not None:
+            raise self.upsert_error
         if chunks[0].accession in self.fail_upsert_for:
             raise RuntimeError("store is unavailable")
         self.points.update({c.id: c for c in chunks})
@@ -33,6 +39,8 @@ class FakeStore:
         self.points = {i: c for i, c in self.points.items() if c.accession != accession}
 
     def count(self, accession: str | None = None) -> int:
+        if accession in self.count_errors:
+            raise self.count_errors[accession]
         return sum(accession in (None, c.accession) for c in self.points.values())
 
 
@@ -139,6 +147,55 @@ def test_one_embed_call_per_filing(tmp_path: Path, env_two_filings: Env) -> None
     assert env.dense.calls == env.sparse.calls
     assert sum(map(len, env.dense.calls)) == report.chunks
     assert {c.item for c in env.store.points.values()} == {"1", "1A", "7"}
+
+
+def test_state_returns_the_recorded_chunk_count(tmp_path: Path) -> None:
+    state = IngestState(tmp_path / "state.db")
+    assert state.recorded_chunks("a", "c") is None
+    state.mark_done("a", "c", 3)
+    assert state.recorded_chunks("a", "c") == 3
+    assert state.recorded_chunks("a", "other") is None
+
+
+@pytest.mark.parametrize("lost", ["all", "some"])
+def test_filing_whose_chunks_are_gone_is_ingested_again(
+    tmp_path: Path, env: Env, caplog: pytest.LogCaptureFixture, lost: str
+) -> None:
+    first = run(env, tmp_path)
+    if lost == "all":
+        env.store.points.clear()
+    else:
+        env.store.points.popitem()
+
+    again = run(env, tmp_path)
+
+    assert again.ingested == 1 and again.skipped == 0
+    assert env.store.count() == first.chunks
+    [warning] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert env.records[0].accession in warning and f"of {first.chunks}" in warning
+    assert run(env, tmp_path).skipped == 1
+
+
+def test_a_failing_count_only_fails_that_filing(tmp_path: Path, env_two_filings: Env) -> None:
+    env = env_two_filings
+    run(env, tmp_path)
+    env.store.count_errors[env.records[0].accession] = RuntimeError("bad filing")
+
+    report = run(env, tmp_path)
+
+    assert report.skipped == 1 and report.ingested == 0
+
+
+def test_unreachable_store_ends_the_run(tmp_path: Path, env_two_filings: Env) -> None:
+    env = env_two_filings
+    error = ResponseHandlingException(httpx.ConnectError("refused"))
+    env.store.upsert_error = error
+
+    with pytest.raises(ResponseHandlingException):
+        run(env, tmp_path)
+
+    assert len(env.dense.calls) == 1  # no quota is spent on the filings after it
+    assert not env.state.is_done(env.records[0].accession, "c")
 
 
 def test_old_chunks_of_a_filing_are_replaced(tmp_path: Path, env: Env) -> None:
