@@ -67,6 +67,17 @@ def fetch_companyfacts(
     return facts
 
 
+def merge_companyfacts(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine the us-gaap facts of several CIKs of one company, for `extract_facts`."""
+    merged: dict[str, Any] = {}  # tag -> {"units": {unit: entries}}
+    for part in parts:
+        for tag, concept in part.get("facts", {}).get("us-gaap", {}).items():
+            units = merged.setdefault(tag, {"units": {}})["units"]
+            for unit, entries in concept.get("units", {}).items():
+                units.setdefault(unit, []).extend(entries)
+    return {"facts": {"us-gaap": merged}}
+
+
 def extract_facts(
     companyfacts: dict[str, Any], company: Company, metrics: list[MetricDef], years: range
 ) -> list[FactRow]:

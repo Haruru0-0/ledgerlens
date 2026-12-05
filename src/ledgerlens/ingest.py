@@ -1,0 +1,149 @@
+"""Chunk, embed and store the downloaded filings, resuming where an earlier run stopped."""
+
+import logging
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from ledgerlens.chunking import chunk_section
+from ledgerlens.embed import SparseVec
+from ledgerlens.models import Chunk, FilingRecord
+from ledgerlens.ratelimit import DailyQuotaExceeded
+from ledgerlens.sec.sections import split_10k
+
+logger = logging.getLogger(__name__)
+
+_MAIN_ITEMS = ("1", "1A", "7")  # a split that lacks one of these has probably gone wrong
+
+
+class ChunkStore(Protocol):
+    def delete_accession(self, accession: str) -> None: ...
+    def upsert(
+        self, chunks: list[Chunk], dense: list[list[float]], sparse: list[SparseVec]
+    ) -> None: ...
+
+
+class DocumentEmbedder(Protocol):
+    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class SparseDocumentEmbedder(Protocol):
+    def embed_documents(self, texts: list[str]) -> list[SparseVec]: ...
+
+
+class IngestState:
+    """SQLite record of the filings already ingested into each collection."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS done ("
+                "accession TEXT NOT NULL, collection TEXT NOT NULL, n_chunks INTEGER NOT NULL, "
+                "finished_at TEXT NOT NULL, PRIMARY KEY (accession, collection))"
+            )
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a connection that commits on success and is always closed."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            yield db
+
+    def is_done(self, accession: str, collection: str) -> bool:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM done WHERE accession = ? AND collection = ?",
+                (accession, collection),
+            ).fetchone()
+        return row is not None
+
+    def mark_done(self, accession: str, collection: str, n_chunks: int) -> None:
+        with self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO done (accession, collection, n_chunks, finished_at) "
+                "VALUES (?, ?, ?, ?)",
+                (accession, collection, n_chunks, datetime.now(UTC).isoformat()),
+            )
+
+
+@dataclass
+class IngestReport:
+    ingested: int = 0  # filings
+    skipped: int = 0  # filings ingested by an earlier run
+    chunks: int = 0  # written by this run
+    stopped_reason: str | None = None
+
+
+def ingest_filings(
+    records: list[FilingRecord],
+    data_dir: Path,
+    store: ChunkStore,
+    dense: DocumentEmbedder,
+    sparse: SparseDocumentEmbedder,
+    state: IngestState,
+    collection: str,
+) -> IngestReport:
+    """Write the chunks of each filing not yet ingested into `collection` to `store`.
+
+    `store` must be the store of `collection`. A filing that fails or yields no chunks is
+    logged and left for the next run. Running out of daily quota ends the run.
+    """
+    report = IngestReport()
+    for record in records:
+        if state.is_done(record.accession, collection):
+            report.skipped += 1
+            continue
+        name = f"{record.ticker} FY{record.fiscal_year} ({record.accession})"
+        try:
+            n_chunks = _ingest_one(record, name, data_dir, store, dense, sparse)
+            if n_chunks:
+                state.mark_done(record.accession, collection, n_chunks)
+        except DailyQuotaExceeded as e:
+            report.stopped_reason = (
+                f"Daily quota for {e.name} reached. "
+                "Already-embedded chunks are cached; re-run tomorrow to continue."
+            )
+            break
+        except Exception:
+            logger.exception("failed to ingest %s", name)
+            continue
+        if n_chunks:
+            report.ingested += 1
+            report.chunks += n_chunks
+            logger.info("ingested %s: %d chunks", name, n_chunks)
+    return report
+
+
+def _ingest_one(
+    record: FilingRecord,
+    name: str,
+    data_dir: Path,
+    store: ChunkStore,
+    dense: DocumentEmbedder,
+    sparse: SparseDocumentEmbedder,
+) -> int:
+    """Replace the stored chunks of one filing; return how many it has now.
+
+    A filing without chunks leaves the store untouched.
+    """
+    html = (data_dir / record.html_path).read_text(encoding="utf-8")
+    sections = split_10k(html, record)
+    found = {section.item for section in sections}
+    if missing := [item for item in _MAIN_ITEMS if item not in found]:
+        logger.warning("%s: no section for Item %s", name, ", ".join(missing))
+    chunks = [chunk for section in sections for chunk in chunk_section(section)]
+    if not chunks:
+        logger.error("%s: no chunks, so it is not marked as done", name)
+        return 0
+    texts = [chunk.text for chunk in chunks]
+    dense_vectors = dense.embed_documents(texts)
+    sparse_vectors = sparse.embed_documents(texts)
+    # Embedding comes first: running out of quota leaves the stored chunks as they were.
+    store.delete_accession(record.accession)
+    store.upsert(chunks, dense_vectors, sparse_vectors)
+    return len(chunks)
