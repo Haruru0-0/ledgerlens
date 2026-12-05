@@ -1,8 +1,9 @@
 """Dense (Gemini) and sparse (BM25) text embeddings."""
 
+import logging
 import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,7 +14,9 @@ from google.genai import errors, types
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
-from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, with_retry
+from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer, with_retry
+
+logger = logging.getLogger(__name__)
 
 SparseVec = tuple[list[int], list[float]]
 
@@ -22,6 +25,8 @@ _LIMITER_NAME = "gemini"
 # With exponential backoff from 2s, six attempts wait 62s in total: longer than a
 # per-minute rate window.
 _ATTEMPTS = 6
+# English runs at about 4 characters per token; 3 leaves room for the tables in filings.
+_CHARS_PER_TOKEN = 3
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
@@ -36,7 +41,9 @@ class GeminiEmbedder:
         batch: int,
         cache: DiskCache,
         limiter: RateLimiter,
+        pacer: TokenPacer,
         *,
+        api_key: str | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.client = client
@@ -45,6 +52,8 @@ class GeminiEmbedder:
         self.batch = batch
         self.cache = cache
         self.limiter = limiter
+        self.pacer = pacer
+        self._api_key = api_key  # only to keep it out of the log
         self._sleep = sleep
 
     @classmethod
@@ -60,7 +69,16 @@ class GeminiEmbedder:
             today=_pacific_today,
         )
         client = genai.Client(api_key=s.gemini_api_key)
-        return cls(client, s.embed_model, s.embed_dim, s.embed_batch, cache, limiter)
+        return cls(
+            client,
+            s.embed_model,
+            s.embed_dim,
+            s.embed_batch,
+            cache,
+            limiter,
+            TokenPacer(s.embed_tokens_per_minute, 60),
+            api_key=s.gemini_api_key,
+        )
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed chunks for indexing.
@@ -82,19 +100,40 @@ class GeminiEmbedder:
                 missing.append(text)
             else:
                 vectors[text] = cached
-        for start in range(0, len(missing), self.batch):
-            chunk = missing[start : start + self.batch]
-            for text, vector in zip(chunk, self._request(chunk, task), strict=True):
+        for batch in self._batches(missing):
+            for text, vector in zip(batch, self._request(batch, task), strict=True):
                 self.cache.set(_CACHE_NAMESPACE, self._key(task, text), vector)
                 vectors[text] = vector
         return [vectors[text] for text in texts]
+
+    def _batches(self, texts: list[str]) -> Iterator[list[str]]:
+        """Split `texts` into requests within both the batch size and the token budget.
+
+        A text that is over the budget on its own gets a request to itself.
+        """
+        batch: list[str] = []
+        tokens = 0
+        for text in texts:
+            size = _estimate_tokens(text)
+            if batch and (len(batch) >= self.batch or tokens + size > self.pacer.max_tokens):
+                yield batch
+                batch, tokens = [], 0
+            batch.append(text)
+            tokens += size
+        if batch:
+            yield batch
 
     def _key(self, task: str, text: str) -> dict[str, Any]:
         return {"model": self.model, "dim": self.dim, "task": task, "text": text}
 
     def _request(self, texts: list[str], task: str) -> list[list[float]]:
+        tokens = sum(map(_estimate_tokens, texts))
+
         def call() -> Any:
-            self.limiter.acquire()  # inside the retried call, so every attempt counts
+            # Inside the retried call, so every attempt counts. The pacer comes last:
+            # it must record the time at which the tokens are really sent.
+            self.limiter.acquire()
+            self.pacer.acquire(tokens)
             return self.client.models.embed_content(
                 model=self.model,
                 contents=texts,
@@ -107,12 +146,25 @@ class GeminiEmbedder:
             )
         except errors.APIError as e:
             if e.code == 429:
+                # The message names the exhausted quota, which may not be a daily one.
+                logger.warning(
+                    "Gemini still answers 429 after %d attempts: %s",
+                    _ATTEMPTS,
+                    self._redact(str(e.message)),
+                )
                 raise DailyQuotaExceeded(_LIMITER_NAME) from e
             raise
         embeddings = response.embeddings or []
         if len(embeddings) != len(texts):
             raise ValueError(f"Gemini returned {len(embeddings)} embeddings for {len(texts)} texts")
         return [_normalise(e.values) for e in embeddings]
+
+    def _redact(self, message: str) -> str:
+        return message.replace(self._api_key, "[redacted]") if self._api_key else message
+
+
+def _estimate_tokens(text: str) -> int:
+    return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
 def _is_retryable(e: Exception) -> bool:

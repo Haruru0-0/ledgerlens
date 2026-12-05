@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     embed_batch: int = 100
     embed_per_minute: int = 100
     embed_per_day: int = 1000
+    embed_tokens_per_minute: int = 30000
     cohere_model: str = "rerank-v3.5"
     cohere_per_minute: int = 10
     sec_per_second: int = 8

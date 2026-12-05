@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, with_retry
+from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer, with_retry
 
 
 class FakeTime:
@@ -72,6 +72,51 @@ def test_daily_count_is_per_name_and_per_day(tmp_path: Path) -> None:
         "gemini": {"2026-01-01": 1, "2026-01-02": 1},
         "cohere": {"2026-01-01": 1},
     }
+
+
+def make_pacer(t: FakeTime, max_tokens: int = 100) -> TokenPacer:
+    return TokenPacer(max_tokens, 60, clock=t.clock, sleep=t.sleep)
+
+
+def test_pacer_lets_requests_through_while_they_fit_the_budget() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    for tokens in (60, 30, 10):
+        pacer.acquire(tokens)
+    assert t.slept == []
+
+
+def test_pacer_window_slides() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    pacer.acquire(60)
+    t.now = 40.0
+    pacer.acquire(30)
+    t.now = 50.0
+    pacer.acquire(50)  # waits only for the 60 tokens sent at t=0 to leave
+    pacer.acquire(40)  # then for the 30 sent at t=40
+    assert t.slept == [pytest.approx(10.0), pytest.approx(40.0)]
+
+
+def test_pacer_waits_for_as_many_requests_as_it_takes() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    pacer.acquire(40)
+    t.now = 10.0
+    pacer.acquire(40)
+    t.now = 20.0
+    pacer.acquire(90)
+    assert t.slept == [pytest.approx(40.0), pytest.approx(10.0)]
+
+
+def test_pacer_sends_an_oversized_request_alone() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    pacer.acquire(250)  # nothing in the window: waiting would not help
+    assert t.slept == []
+    pacer.acquire(1)
+    pacer.acquire(250)
+    assert t.slept == [pytest.approx(60.0), pytest.approx(60.0)]
 
 
 def test_with_retry_backs_off_then_succeeds() -> None:

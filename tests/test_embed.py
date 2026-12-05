@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from ledgerlens import embed
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
 from ledgerlens.embed import Bm25Embedder, GeminiEmbedder
-from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter
+from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer
 
 DIM = 4
 
@@ -65,6 +66,7 @@ def make_embedder(
     batch: int = 100,
     limiter: RateLimiter | None = None,
     sleep: Callable[[float], None] = lambda s: None,
+    pacer: TokenPacer | None = None,
 ) -> GeminiEmbedder:
     return GeminiEmbedder(
         client,
@@ -73,6 +75,7 @@ def make_embedder(
         batch,
         DiskCache(tmp_path / "c.db"),
         limiter or RateLimiter(1000, 60),
+        pacer or TokenPacer(1_000_000, 60),
         sleep=sleep,
     )
 
@@ -205,6 +208,144 @@ def test_finished_batches_stay_cached_when_a_later_one_fails(tmp_path: Path) -> 
     assert [c.contents for c in fc.calls] == [["a", "bb"], ["ccc"], ["ccc"]]
 
 
+class FakeTime:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class TimedModels(FakeModels):
+    """Records when each request was sent."""
+
+    def __init__(self, time: FakeTime) -> None:
+        super().__init__(DIM)
+        self.time = time
+        self.sent_at: list[float] = []
+
+    def embed_content(
+        self, *, model: str, contents: list[str], config: types.EmbedContentConfig
+    ) -> types.EmbedContentResponse:
+        self.sent_at.append(self.time.now)
+        return super().embed_content(model=model, contents=contents, config=config)
+
+
+def timed(
+    tmp_path: Path, max_tokens: int, batch: int = 100, per_minute: int = 100
+) -> tuple[GeminiEmbedder, TimedModels]:
+    t = FakeTime()
+    fc = FakeClient()
+    fc.models = TimedModels(t)
+    e = make_embedder(
+        fc,
+        tmp_path,
+        batch=batch,
+        limiter=RateLimiter(per_minute, 60, clock=t.clock, sleep=t.sleep),
+        pacer=TokenPacer(max_tokens, 60, clock=t.clock, sleep=t.sleep),
+        sleep=t.sleep,
+    )
+    return e, fc.models
+
+
+def text_of(tokens: int, letter: str = "a") -> str:
+    """A text estimated at `tokens` tokens (3 characters each)."""
+    return letter * (3 * tokens)
+
+
+@pytest.mark.parametrize(("text", "tokens"), [("a", 1), ("abc", 1), ("abcd", 2), ("a" * 2000, 667)])
+def test_token_estimate_is_a_third_of_the_length_rounded_up(text: str, tokens: int) -> None:
+    assert embed._estimate_tokens(text) == tokens
+
+
+def test_batches_are_packed_up_to_the_token_budget(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100)
+    texts = [text_of(40, "a"), text_of(60, "b"), text_of(1, "c"), text_of(99, "d")]
+    v = e.embed_documents(texts)
+    assert [c.contents for c in models.calls] == [texts[:2], texts[2:]]
+    assert v == [pytest.approx(unit(t)) for t in texts]
+
+
+def test_batch_count_limit_applies_within_the_token_budget(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100, batch=2)
+    e.embed_documents(["a", "b", "c"])
+    assert [c.contents for c in models.calls] == [["a", "b"], ["c"]]
+    assert models.sent_at == [0.0, 0.0]
+
+
+def test_a_text_over_the_budget_is_sent_alone(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100)
+    texts = ["a", text_of(150, "b"), "c"]
+    e.embed_documents(texts)
+    assert [c.contents for c in models.calls] == [[t] for t in texts]
+    assert models.sent_at == [0.0, 60.0, 120.0]
+
+
+def test_queries_are_only_limited_by_their_tokens(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100)
+    for i in range(5):
+        e.embed_query(f"query {i}")  # 3 tokens each
+    assert models.sent_at == [0.0] * 5
+
+
+def test_retries_count_against_the_token_budget(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100)
+    models.script = [api_error(503)]
+    e.embed_documents([text_of(60)])
+    assert models.sent_at == [0.0, 60.0]
+
+
+def test_token_window_is_measured_from_when_the_request_is_sent(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100, batch=1, per_minute=1)
+    e.embed_documents([text_of(10, "a"), text_of(60, "b")])
+    e.limiter.max_calls = 100
+    e.embed_documents([text_of(60, "c")])
+    assert models.sent_at == [0.0, 60.0, 120.0]
+
+
+def test_default_settings_pace_an_ingest_within_the_free_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no .env here
+    for name in ("EMBED_BATCH", "EMBED_PER_MINUTE", "EMBED_PER_DAY", "EMBED_TOKENS_PER_MINUTE"):
+        monkeypatch.delenv(name, raising=False)
+    t = FakeTime()
+    fc = FakeClient()
+    fc.models = TimedModels(t)
+    monkeypatch.setattr(embed.genai, "Client", lambda *, api_key: fc)
+    settings = Settings(gemini_api_key="placeholder", data_dir=tmp_path, embed_dim=DIM)
+    e = GeminiEmbedder.from_settings(settings, DiskCache(tmp_path / "c.db"))
+    assert e.pacer.max_tokens == 30_000 and e.pacer.period_s == 60
+    e.pacer = TokenPacer(e.pacer.max_tokens, 60, clock=t.clock, sleep=t.sleep)
+    e.embed_documents([f"{i:03}" + "a" * 1997 for i in range(100)])  # 667 tokens each
+    assert [len(c.contents) for c in fc.calls] == [44, 44, 12]
+    assert fc.models.sent_at == [0.0, 60.0, 120.0]
+
+
+def test_surviving_429_logs_the_api_message_without_the_key(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "placeholder-key-value"
+    message = f"Quota exceeded: EmbedContentTokensPerMinute-FreeTier (key {key})"
+    fc = FakeClient()
+    fc.models.script = [
+        errors.APIError(429, {"error": {"code": 429, "message": message, "status": "X"}})
+        for _ in range(6)
+    ]
+    monkeypatch.setattr(embed.genai, "Client", lambda *, api_key: fc)
+    settings = Settings(gemini_api_key=key, data_dir=tmp_path, embed_dim=DIM)
+    e = GeminiEmbedder.from_settings(settings, DiskCache(tmp_path / "c.db"))
+    e._sleep = lambda s: None
+    e.pacer = TokenPacer(1_000_000, 60)
+    with caplog.at_level(logging.WARNING, logger="ledgerlens"), pytest.raises(DailyQuotaExceeded):
+        e.embed_documents(["a"])
+    assert "Quota exceeded: EmbedContentTokensPerMinute-FreeTier (key [redacted])" in caplog.text
+    assert key not in caplog.text
+
+
 def test_local_daily_cap_stops_before_the_request(tmp_path: Path) -> None:
     fc = FakeClient()
     e = make_embedder(fc, tmp_path, batch=1, limiter=RateLimiter(1000, 60, daily_cap=1))
@@ -256,6 +397,7 @@ def test_from_settings_uses_settings_and_persists_quota(
         embed_batch=1,
         embed_per_minute=50,
         embed_per_day=2,
+        embed_tokens_per_minute=500,
     )
     e = GeminiEmbedder.from_settings(settings, DiskCache(tmp_path / "c.db"))
     with pytest.raises(DailyQuotaExceeded):
@@ -264,6 +406,7 @@ def test_from_settings_uses_settings_and_persists_quota(
     assert fc.calls[0] == Call("some-model", ["a"], "RETRIEVAL_DOCUMENT", DIM)
     assert len(fc.calls) == 2
     assert e.limiter.max_calls == 50 and e.limiter.period_s == 60
+    assert e.pacer.max_tokens == 500
     state = tmp_path / "data" / "ratelimit.json"
     assert json.loads(state.read_text(encoding="utf-8")) == {"gemini": {"2000-01-01": 2}}
 

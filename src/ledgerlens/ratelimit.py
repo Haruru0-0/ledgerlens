@@ -98,6 +98,37 @@ class RateLimiter:
         os.replace(tmp, self.state_path)
 
 
+class TokenPacer:
+    """Sliding-window limiter for the number of tokens sent per period."""
+
+    def __init__(
+        self,
+        max_tokens: int,
+        period_s: float,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.max_tokens = max_tokens
+        self.period_s = period_s
+        self._clock = clock
+        self._sleep = sleep
+        self._sent: deque[tuple[float, int]] = deque()  # (time, tokens)
+
+    def acquire(self, tokens: int) -> None:
+        """Wait until `tokens` more fit in the window and record them.
+
+        A request larger than the whole budget waits for an empty window.
+        """
+        while True:
+            now = self._clock()
+            while self._sent and self._sent[0][0] + self.period_s <= now:
+                self._sent.popleft()
+            if not self._sent or sum(n for _, n in self._sent) + tokens <= self.max_tokens:
+                break
+            self._sleep(self._sent[0][0] + self.period_s - now)
+        self._sent.append((now, tokens))
+
+
 def with_retry[T](
     fn: Callable[[], T],
     *,

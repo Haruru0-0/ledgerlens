@@ -33,7 +33,9 @@ def test_settings_defaults_without_env(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EMBED_PER_DAY", "5000")
+    monkeypatch.setenv("EMBED_TOKENS_PER_MINUTE", "1000000")
     assert Settings().embed_per_day == 5000
+    assert Settings().embed_tokens_per_minute == 1_000_000
 
 
 def test_settings_treats_blank_env_values_as_unset(
