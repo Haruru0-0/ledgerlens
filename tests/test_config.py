@@ -22,11 +22,13 @@ def test_load_companies_works_from_any_directory(
 
 def test_settings_defaults_without_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)  # no .env here
-    for name in ("EMBED_MODEL", "EMBED_DIM", "RERANKER", "GEMINI_API_KEY"):
+    for name in ("EMBED_MODEL", "EMBED_DIM", "RERANKER", "GEMINI_API_KEY", "QDRANT_URL"):
         monkeypatch.delenv(name, raising=False)
     s = Settings()
     assert s.embed_model == "gemini-embedding-001" and s.embed_dim == 768
     assert s.reranker == "auto" and s.gemini_api_key is None
+    # Not "localhost": Windows tries ::1 first, and Qdrant is published on IPv4 only.
+    assert s.qdrant_url == "http://127.0.0.1:6333"
 
 
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:

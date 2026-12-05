@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     cohere_api_key: str | None = None
     sec_user_agent: str | None = None
-    qdrant_url: str = "http://localhost:6333"
+    qdrant_url: str = "http://127.0.0.1:6333"
     data_dir: Path = Path("data")
     embed_model: str = "gemini-embedding-001"
     embed_dim: int = 768
