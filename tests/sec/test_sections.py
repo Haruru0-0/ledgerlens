@@ -269,3 +269,107 @@ def test_first_body_item_right_after_the_toc_survives_a_later_heading(record, af
     secs = split_10k(html, record)
     assert [s.item for s in secs] == ["1", "5", "7"]
     assert secs[0].text.startswith("BUSINESS")
+
+
+# Some filers put MD&A and the statements in a financial section after the last Item,
+# and answer Items 7 and 8 with a pointer to it (JPMorgan, Exxon Mobil).
+LONG = BODY * 40  # longer than any pointer, and than the least MD&A or statements
+
+_AUDITOR = "Report of Independent Registered Public Accounting Firm"
+_MDNA = "MANAGEMENT’S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION AND RESULTS OF OPERATIONS"
+
+
+def _lines(*lines: str) -> str:
+    return "".join(f"<p>{line}</p>" for line in lines)
+
+
+def _pointers(host: str = "16", statements: str = "") -> str:
+    return _lines(
+        "Item 1. Business",
+        f"BUSINESS {BODY}",
+        "Item 7. Management’s Discussion",
+        "Reference is made to the Financial Section of this report.",
+        "Item 8. Financial Statements",
+        statements or f"Reference is made to the Financial Section of this report. {BODY}",
+        f"Item {host}. Last Entry",
+        "None.",
+    )
+
+
+def _financial_section(mdna: str = _MDNA, income: str = "CONSOLIDATED STATEMENT OF INCOME") -> str:
+    index = "<table><tr><td>Functional Earnings</td><td>39</td></tr></table>"
+    return (
+        _lines("FINANCIAL SECTION", "TABLE OF CONTENTS", mdna)  # its own table of contents
+        + index
+        + _lines("BUSINESS PROFILE", f"PROFILE {BODY}")
+        + _lines(mdna, f"MDNA-ONE {LONG}", mdna, f"MDNA-TWO {LONG}")  # running page header
+        + _lines(_AUDITOR, f"AUDIT-OPINION {BODY}", income)
+        + "<table><tr><td>Revenue</td><td>100</td></tr></table>"
+        + _lines("NOTES TO CONSOLIDATED FINANCIAL STATEMENTS", f"NOTES {LONG}")
+        + _lines("SIGNATURES", f"SIGNED {BODY}")
+    )
+
+
+@pytest.mark.parametrize(
+    ("mdna", "income"),
+    [
+        (_MDNA, "CONSOLIDATED STATEMENT OF INCOME"),
+        ("Management’s discussion and analysis", "Consolidated statements of income"),
+        ("Management's Discussion and Analysis", "Consolidated Statements of Operations"),
+    ],
+)
+def test_separate_financial_section_is_labelled_items_7_and_8(record, mdna, income):
+    secs = split_10k(_pointers() + _financial_section(mdna, income), record)
+    assert [s.item for s in secs] == ["1", "16", "7", "8"]
+    _, last, discussion, statements = secs
+    assert discussion.title == "Management’s Discussion"
+    assert statements.title == "Financial Statements"
+    assert "MDNA-ONE" in discussion.text and "MDNA-TWO" in discussion.text
+    assert "AUDIT-OPINION" not in discussion.text and "PROFILE" not in discussion.text
+    assert statements.text.startswith(_AUDITOR)
+    assert "Revenue | 100" in statements.text and "NOTES" in statements.text
+    assert "SIGNED" not in statements.text and "Reference is made" not in discussion.text
+    assert "PROFILE" in last.text and "SIGNED" in last.text and "MDNA" not in last.text
+
+
+def test_statements_without_an_auditor_report_start_at_the_income_statement(record):
+    html = _pointers("15") + _financial_section().replace(_AUDITOR, "Opinion")
+    secs = {s.item: s.text for s in split_10k(html, record)}
+    assert secs["8"].startswith("CONSOLIDATED STATEMENT OF INCOME")
+    assert "AUDIT-OPINION" in secs["7"]
+
+
+def _unchanged(html: str, record: FilingRecord) -> bool:
+    secs = split_10k(html, record)
+    return [s.item for s in secs if s.item != "8"] == ["1", "16"] and "MDNA-ONE" in secs[-1].text
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        _financial_section(mdna="Discussion of results"),
+        _financial_section(income="Statement of Income"),
+        _financial_section(mdna="See Management’s Discussion and Analysis"),
+    ],
+    ids=["no-mdna-heading", "no-income-heading", "mdna-only-mentioned"],
+)
+def test_financial_section_without_both_headings_is_left_alone(record, section):
+    assert _unchanged(_pointers() + section, record)
+
+
+def test_headings_close_together_are_an_index_and_left_alone(record):
+    index = _lines(_MDNA, "Consolidated Statement of Income", f"MDNA-ONE {LONG * 2}")
+    assert _unchanged(_pointers() + index, record)
+
+
+def test_financial_section_is_left_alone_unless_items_7_and_8_are_both_pointers(record):
+    html = _pointers(statements=f"STATEMENTS {LONG}") + _financial_section()
+    secs = {s.item: s.text for s in split_10k(html, record)}
+    assert sorted(secs) == ["1", "16", "8"]
+    assert secs["8"].startswith("STATEMENTS") and "MDNA-ONE" in secs["16"]
+
+
+def test_financial_section_needs_item_7_and_8_headings(record):
+    html = _lines("Item 1. Business", BODY, "Item 16. Last Entry", "None.")
+    secs = split_10k(html + _financial_section(), record)
+    assert [s.item for s in secs] == ["1", "16"]

@@ -25,6 +25,24 @@ _HEADING = re.compile(
 _TITLE_PADDING = " \t|.:-—–"
 _PART_LINE = re.compile(r"^part (?:i{1,3}|iv)\.?$\n?", re.IGNORECASE | re.MULTILINE)
 
+
+def _whole_line(pattern: str) -> re.Pattern[str]:
+    """A pattern that must make up a whole line, whatever its case."""
+    return re.compile(rf"^(?:{pattern})$", re.IGNORECASE | re.MULTILINE)
+
+
+# For filers that put MD&A and the statements in a financial section apart from Items 7 and 8.
+_MAX_POINTER_CHARS = 2000  # an Item 7 or 8 this short only says where the text is
+_MIN_PART_CHARS = 10_000  # less than this between or after the headings is only an index
+_MDNA_HEADING = _whole_line(
+    r"management[’']s discussion and analysis"
+    r"(?: of financial condition and results of operations)?"
+)
+_AUDITOR_HEADING = _whole_line(r"report of independent registered public accounting firm")
+_INCOME_HEADING = _whole_line(r"consolidated statements? of (?:income|operations|earnings)")
+_AFTER_STATEMENTS_HEADING = _whole_line(r"signatures|index to exhibits|exhibit index")
+_INDEX_ROW = re.compile(r"\s*[^|\n]+ \| \d{1,3}$", re.MULTILINE)  # "Overview | 39"
+
 _DEFAULT_TITLES = {
     "1": "Business",
     "1A": "Risk Factors",
@@ -70,7 +88,9 @@ def split_10k(html: str, record: FilingRecord) -> list[Section]:
     """Return the Item sections of a 10-K, in document order.
 
     An item number usually has several headings (table of contents, body); the one
-    followed by the most text wins. Sections with very little text are dropped.
+    followed by the most text wins. Sections with very little text are dropped. Where
+    Items 7 and 8 only point to a financial section filed under a later item, the MD&A
+    and the statements found there become Items 7 and 8.
     """
     longest: dict[str, _Run] = {}
     for run in _without_toc_tail(_heading_runs(html_to_text(html))):
@@ -86,7 +106,7 @@ def split_10k(html: str, record: FilingRecord) -> list[Section]:
             text=run.body,
             url=record.url,
         )
-        for run in sorted(longest.values(), key=lambda run: run.position)
+        for run in sorted(_with_financial_section(longest).values(), key=lambda run: run.position)
         if len(run.body) >= MIN_BODY_CHARS
     ]
 
@@ -148,6 +168,58 @@ def _without_toc_tail(runs: list[_Run]) -> list[_Run]:
     if runs[tail].item not in later or 2 * recurring <= tail:
         return runs
     return runs[:tail] + runs[tail + 1 :]
+
+
+def _with_financial_section(runs: dict[str, _Run]) -> dict[str, _Run]:
+    """Move MD&A and statements filed under a later item to Items 7 and 8.
+
+    `runs` maps item numbers to their sections. It is returned unchanged unless Items 7
+    and 8 are both pointers and a section after them holds both parts.
+    """
+    mdna, statements = runs.get("7"), runs.get("8")
+    if mdna is None or statements is None:
+        return runs
+    if max(len(mdna.body), len(statements.body)) >= _MAX_POINTER_CHARS:
+        return runs
+    for host in sorted(runs.values(), key=lambda run: run.position):
+        if host.position <= statements.position:
+            continue
+        bounds = _financial_section_bounds(host.body)
+        if bounds is None:
+            continue
+        start, middle, end = bounds
+        own = f"{host.body[:start].strip()}\n\n{host.body[end:].strip()}".strip()
+        return runs | {
+            host.item: host._replace(body=own),
+            "7": _Run("7", host.position + start, mdna.title, host.body[start:middle].strip()),
+            "8": _Run("8", host.position + middle, statements.title, host.body[middle:end].strip()),
+        }
+    return runs
+
+
+def _financial_section_bounds(text: str) -> tuple[int, int, int] | None:
+    """Return where in `text` MD&A starts, the statements start and the statements end.
+
+    The statements start with the auditor's report ahead of the income statement, if
+    there is one, and end at the signatures or the exhibit index, if either follows.
+    None if the MD&A or income statement heading is missing, or they leave too little text.
+    """
+    # The section's own table of contents may name MD&A on a line without a page number.
+    mdna = next(
+        (m for m in _MDNA_HEADING.finditer(text) if not _INDEX_ROW.match(text, m.end())), None
+    )
+    if mdna is None:
+        return None
+    income = _INCOME_HEADING.search(text, mdna.end())
+    if income is None:
+        return None
+    auditor = _AUDITOR_HEADING.search(text, mdna.end(), income.start())
+    middle = (auditor or income).start()
+    after = _AFTER_STATEMENTS_HEADING.search(text, income.end())
+    end = after.start() if after else len(text)
+    if min(middle - mdna.start(), end - middle) < _MIN_PART_CHARS:
+        return None
+    return mdna.start(), middle, end
 
 
 def _render(node: PageElement, parts: list[str]) -> None:
