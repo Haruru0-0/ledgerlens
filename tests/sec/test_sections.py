@@ -217,3 +217,36 @@ def test_toc_page_headers_and_cross_references_together(record):
     assert "BUS-ONE" in business and "BUS-TWO" in business and "front matter" not in business
     assert "RISK-ONE" in risk and "RISK-TWO" in risk
     assert "MDA-ONE" in mda and "MDA-TWO" in mda and "under the heading" in mda
+
+
+def _tiny(*items: str) -> str:
+    return "".join(f"<p>Item {item}. Entry</p><p>None.</p>" for item in items)
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["", _toc("1", "1B", "2", "3", "4", "5") + f"<p>Item 1. Business</p><p>{BODY}</p>"],
+    ids=["headings-start-with-tiny-items", "after-toc-and-body"],
+)
+def test_long_item_after_tiny_items_survives_a_later_repeat(record, before):
+    html = (
+        before
+        + _tiny("1B", "2", "3", "4")
+        + f"<p>Item 5. Market</p><p>MARKET {BODY}</p><p>Item 6. Reserved</p><p>{BODY}</p>"
+        + "<p>Item 5 Market information is incorporated here.</p>"
+    )
+    market = {s.item: s for s in split_10k(html, record)}["5"]
+    assert market.text.startswith("MARKET")
+
+
+def test_trailing_cross_reference_index_does_not_hide_long_items(record):
+    html = (
+        f"<p>Item 1. Business</p><p>{BODY}</p>"
+        + _tiny("1B", "2", "3", "4")
+        + f"<p>Item 5. Market</p><p>MARKET {BODY}</p>"
+        + _tiny("6")
+        + f"<p>Item 7. Discussion</p><p>MDA {BODY}</p>"
+        + _toc("1", "5", "7")
+    )
+    secs = {s.item: s.text for s in split_10k(html, record)}
+    assert secs["5"].startswith("MARKET") and secs["7"].startswith("MDA")

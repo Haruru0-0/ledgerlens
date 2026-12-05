@@ -10,7 +10,7 @@ from bs4.element import CData, NavigableString, PageElement, Tag
 from ledgerlens.models import FilingRecord, Section
 
 MIN_BODY_CHARS = 200
-_MIN_TOC_ENTRIES = 3  # short entries in a row that mark a table of contents
+_MIN_TOC_ENTRIES = 3  # short entries that mark a table of contents
 
 _SKIPPED_TAGS = {"script", "style", "ix:header"}
 _BLOCK_TAGS = {"p", "div", "table", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -132,20 +132,19 @@ def _without_toc_tail(runs: list[_Run]) -> list[_Run]:
 
     That entry's text runs through the front matter to the first body heading, so it
     could outweigh a tiny real section. The other entries are too short to be kept.
+
+    Only the headings that open the document can be the table of contents: several
+    short ones, most of whose items come back later, then the first long one. Tiny
+    items elsewhere are real sections and say nothing about the item after them.
     """
-    last_index = {run.item: index for index, run in enumerate(runs)}
-    kept = []
-    short_in_a_row = 0
-    for index, run in enumerate(runs):
-        if len(run.body) < MIN_BODY_CHARS:
-            short_in_a_row += 1
-        else:
-            ends_toc = short_in_a_row >= _MIN_TOC_ENTRIES
-            short_in_a_row = 0
-            if ends_toc and last_index[run.item] > index:
-                continue
-        kept.append(run)
-    return kept
+    tail = next((i for i, run in enumerate(runs) if len(run.body) >= MIN_BODY_CHARS), 0)
+    if tail < _MIN_TOC_ENTRIES:
+        return runs
+    later = {run.item for run in runs[tail + 1 :]}
+    recurring = sum(run.item in later for run in runs[:tail])
+    if runs[tail].item not in later or 2 * recurring <= tail:
+        return runs
+    return runs[:tail] + runs[tail + 1 :]
 
 
 def _render(node: PageElement, parts: list[str]) -> None:
