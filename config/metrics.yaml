@@ -1,0 +1,45 @@
+# Key financial metrics taken from XBRL company facts (us-gaap).
+# `tags` are tried in order; `overrides` replaces them for the named ticker.
+metrics:
+  - name: revenue
+    description: Total revenue for the fiscal year.
+    kind: duration
+    unit: USD
+    tags: [Revenues, RevenueFromContractWithCustomerExcludingAssessedTax, SalesRevenueNet]
+    overrides:
+      JPM: [RevenuesNetOfInterestExpense]
+  - name: net_income
+    description: Net income (loss) for the fiscal year.
+    kind: duration
+    unit: USD
+    tags: [NetIncomeLoss]
+  - name: operating_income
+    description: Operating income (loss) for the fiscal year.
+    kind: duration
+    unit: USD
+    tags: [OperatingIncomeLoss]
+  - name: rd_expense
+    description: Research and development expense for the fiscal year.
+    kind: duration
+    unit: USD
+    tags: [ResearchAndDevelopmentExpense, ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost]
+  - name: total_assets
+    description: Total assets at the end of the fiscal year.
+    kind: instant
+    unit: USD
+    tags: [Assets]
+  - name: cash
+    description: Cash and cash equivalents at the end of the fiscal year.
+    kind: instant
+    unit: USD
+    tags: [CashAndCashEquivalentsAtCarryingValue]
+  - name: total_liabilities
+    description: Total liabilities at the end of the fiscal year.
+    kind: instant
+    unit: USD
+    tags: [Liabilities]
+  - name: operating_cash_flow
+    description: Net cash provided by (used in) operating activities for the fiscal year.
+    kind: duration
+    unit: USD
+    tags: [NetCashProvidedByUsedInOperatingActivities]

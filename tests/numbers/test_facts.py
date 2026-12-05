@@ -1,0 +1,329 @@
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import httpx
+import pytest
+
+from ledgerlens.cache import DiskCache
+from ledgerlens.config import Company, load_metric_map
+from ledgerlens.numbers.facts import (
+    FactRow,
+    extract_facts,
+    fetch_companyfacts,
+    load_facts_duckdb,
+)
+from ledgerlens.ratelimit import RateLimiter
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "companyfacts_mini.json"
+FIX = json.loads(FIXTURE.read_text(encoding="utf-8"))
+CO = Company("FAKE", "Fake Corp")
+METRICS = load_metric_map()
+FY2023 = range(2023, 2024)
+USER_AGENT = "Test Person test@example.com"
+
+
+def _entry(
+    val: float,
+    end: str,
+    *,
+    start: str | None = None,
+    filed: str = "2024-02-01",
+    form: str = "10-K",
+    accn: str = "a-1",
+) -> dict[str, Any]:
+    entry = {"val": val, "end": end, "filed": filed, "form": form, "accn": accn}
+    if start is not None:
+        entry["start"] = start
+    return entry
+
+
+def _facts(unit: str = "USD", **tags: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"facts": {"us-gaap": {t: {"units": {unit: e}} for t, e in tags.items()}}}
+
+
+def _row(
+    companyfacts: dict[str, Any], metric: str, year: int = 2023, company: Company = CO
+) -> FactRow:
+    rows = extract_facts(companyfacts, company, METRICS, range(year, year + 1))
+    return next(r for r in rows if r.metric == metric)
+
+
+def test_restated_value_latest_filed_wins():
+    rev = _row(FIX, "revenue")
+    assert rev.value == 105 and rev.xbrl_tag == "Revenues"
+    assert rev.source_accession == "0000000001-24-000001"
+    assert rev.fiscal_year_end == date(2023, 9, 30)
+    assert (rev.ticker, rev.company, rev.fiscal_year, rev.unit) == (
+        "FAKE",
+        "Fake Corp",
+        2023,
+        "USD",
+    )
+
+
+def test_missing_metric_is_none_not_zero():
+    rows = extract_facts(FIX, CO, METRICS, FY2023)
+    rd = next(r for r in rows if r.metric == "rd_expense")
+    assert rd.value is None
+    assert rd.source_accession is None and rd.xbrl_tag is None and rd.fiscal_year_end is None
+    assert len(rows) == len(METRICS)
+
+
+def test_reported_zero_is_kept_as_zero():
+    facts = _facts(Assets=[_entry(0, "2023-12-31")])
+    assert _row(facts, "total_assets").value == 0.0
+
+
+def test_one_row_per_metric_and_year_even_without_facts():
+    rows = extract_facts({"facts": {}}, CO, METRICS, range(2020, 2025))
+    assert len(rows) == len(METRICS) * 5
+    assert len({(r.fiscal_year, r.metric) for r in rows}) == len(rows)
+    assert all(r.value is None for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("start", "expected"),
+    [
+        ("2023-01-16", None),  # 349 days
+        ("2023-01-15", 7.0),  # 350
+        ("2022-12-16", 7.0),  # 380
+        ("2022-12-15", None),  # 381
+        (None, None),
+    ],
+)
+def test_duration_span_limits(start, expected):
+    facts = _facts(Revenues=[_entry(7, "2023-12-31", start=start)])
+    assert _row(facts, "revenue").value == expected
+
+
+def test_instant_metric_ignores_entries_with_a_start():
+    facts = _facts(Assets=[_entry(7, "2023-12-31", start="2023-01-01")])
+    assert _row(facts, "total_assets").value is None
+
+
+@pytest.mark.parametrize("form", ["10-Q", "10-K/A", "8-K"])
+def test_only_10k_entries_count(form):
+    facts = _facts(Assets=[_entry(7, "2023-12-31", form=form)])
+    assert _row(facts, "total_assets").value is None
+
+
+def test_other_units_are_ignored():
+    facts = _facts("EUR", Assets=[_entry(7, "2023-12-31")])
+    assert _row(facts, "total_assets").value is None
+
+
+def test_period_ending_early_january_belongs_to_previous_year():
+    facts = _facts(
+        Revenues=[_entry(7, "2023-01-01", start="2022-01-02")],
+        Assets=[_entry(9, "2023-01-07")],
+    )
+    rows = extract_facts(facts, CO, METRICS, range(2022, 2024))
+    values = {(r.fiscal_year, r.metric): r.value for r in rows}
+    assert values[2022, "revenue"] == 7 and values[2022, "total_assets"] == 9
+    assert values[2023, "revenue"] is None and values[2023, "total_assets"] is None
+
+
+def test_latest_end_beats_later_filed_interim_balance():
+    facts = _facts(
+        Assets=[
+            _entry(400, "2023-06-30", filed="2025-02-01", accn="interim"),
+            _entry(500, "2023-12-31", filed="2024-02-01", accn="original"),
+            _entry(505, "2023-12-31", filed="2024-08-01", accn="restated"),
+        ]
+    )
+    row = _row(facts, "total_assets")
+    assert (row.value, row.source_accession) == (505, "restated")
+    assert row.fiscal_year_end == date(2023, 12, 31)
+
+
+def test_first_tag_with_a_value_wins_per_year():
+    new_tag = "RevenueFromContractWithCustomerExcludingAssessedTax"
+    facts = _facts(
+        **{
+            "Revenues": [_entry(1, "2022-12-31", start="2022-01-01")],
+            new_tag: [
+                _entry(2, "2022-12-31", start="2022-01-01", filed="2025-01-01"),
+                _entry(3, "2023-12-31", start="2023-01-01"),
+            ],
+        }
+    )
+    first, second = _row(facts, "revenue", 2022), _row(facts, "revenue", 2023)
+    assert (first.value, first.xbrl_tag) == (1, "Revenues")
+    assert (second.value, second.xbrl_tag) == (3, new_tag)
+
+
+def test_override_tags_used_for_jpm():
+    m = next(m for m in load_metric_map() if m.name == "revenue")
+    assert m.overrides["JPM"] == ["RevenuesNetOfInterestExpense"]
+
+
+def test_override_replaces_default_tags():
+    facts = _facts(
+        Revenues=[_entry(1, "2023-12-31", start="2023-01-01")],
+        RevenuesNetOfInterestExpense=[_entry(2, "2023-12-31", start="2023-01-01")],
+    )
+    assert _row(facts, "revenue", company=Company("JPM", "JPMorgan Chase")).value == 2
+    assert _row(facts, "revenue").value == 1
+    only_default = _facts(Revenues=[_entry(1, "2023-12-31", start="2023-01-01")])
+    assert _row(only_default, "revenue", company=Company("JPM", "JPMorgan Chase")).value is None
+
+
+def test_metric_map_contents():
+    by_name = {m.name: m for m in METRICS}
+    assert {name: (m.kind, m.unit, m.tags) for name, m in by_name.items()} == {
+        "revenue": (
+            "duration",
+            "USD",
+            ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
+        ),
+        "net_income": ("duration", "USD", ["NetIncomeLoss"]),
+        "operating_income": ("duration", "USD", ["OperatingIncomeLoss"]),
+        "rd_expense": (
+            "duration",
+            "USD",
+            [
+                "ResearchAndDevelopmentExpense",
+                "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+            ],
+        ),
+        "total_assets": ("instant", "USD", ["Assets"]),
+        "cash": ("instant", "USD", ["CashAndCashEquivalentsAtCarryingValue"]),
+        "total_liabilities": ("instant", "USD", ["Liabilities"]),
+        "operating_cash_flow": ("duration", "USD", ["NetCashProvidedByUsedInOperatingActivities"]),
+    }
+    assert all(m.description and "\n" not in m.description for m in METRICS)
+
+
+def test_load_metric_map_works_from_any_directory(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert len(load_metric_map()) == 8
+
+
+def test_load_metric_map_rejects_unknown_kind(tmp_path):
+    path = tmp_path / "metrics.yaml"
+    path.write_text(
+        "metrics:\n  - {name: x, description: d, kind: instnat, unit: USD, tags: [Assets]}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="instnat"):
+        load_metric_map(path)
+
+
+def test_duckdb_load_and_query(tmp_path):
+    db = tmp_path / "n.duckdb"
+    load_facts_duckdb(extract_facts(FIX, CO, METRICS, FY2023), METRICS, db)
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        assert con.execute("select value from facts where metric='revenue'").fetchone() == (105.0,)
+        assert con.execute("select count(*) from facts where value is null").fetchone()[0] >= 1
+        assert con.execute(
+            "select fiscal_year, fiscal_year_end, xbrl_tag from facts where metric='total_assets'"
+        ).fetchone() == (2023, date(2023, 9, 30), "Assets")
+        assert con.execute("select count(*) from metrics").fetchone() == (len(METRICS),)
+        assert con.execute("select unit from metrics where metric='cash'").fetchone() == ("USD",)
+    finally:
+        con.close()
+
+
+def test_duckdb_load_replaces_existing_tables(tmp_path):
+    db = tmp_path / "nested" / "n.duckdb"
+    rows = extract_facts(FIX, CO, METRICS, FY2023)
+    load_facts_duckdb(rows, METRICS, db)
+    load_facts_duckdb(rows, METRICS, db)
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        assert con.execute("select count(*) from facts").fetchone() == (len(METRICS),)
+        assert con.execute("select count(*) from metrics").fetchone() == (len(METRICS),)
+    finally:
+        con.close()
+
+
+def test_duckdb_failed_load_keeps_previous_data(tmp_path):
+    db = tmp_path / "n.duckdb"
+    rows = extract_facts(FIX, CO, METRICS, FY2023)
+    load_facts_duckdb(rows, METRICS, db)
+    with pytest.raises(duckdb.ConstraintException):
+        load_facts_duckdb(rows + rows[:1], METRICS, db)  # duplicate primary key
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        assert con.execute("select count(*) from facts").fetchone() == (len(METRICS),)
+    finally:
+        con.close()
+
+
+class CountingLimiter(RateLimiter):
+    def __init__(self) -> None:
+        super().__init__(max_calls=100, period_s=1.0)
+        self.acquired = 0
+
+    def acquire(self) -> None:
+        self.acquired += 1
+
+
+class FakeSec:
+    """Answers with the given statuses in turn; 200 carries a small body."""
+
+    def __init__(self, *statuses: int) -> None:
+        self.statuses = list(statuses)
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        status = self.statuses.pop(0)
+        return httpx.Response(status, json={"cik": 320193} if status == 200 else None)
+
+
+def _fetch(sec: FakeSec, cache: DiskCache, limiter: RateLimiter, cik: str = "320193"):
+    return fetch_companyfacts(
+        cik,
+        USER_AGENT,
+        limiter,
+        cache,
+        transport=httpx.MockTransport(sec),
+        sleep=lambda _: None,
+    )
+
+
+def test_fetch_sends_user_agent_to_padded_cik_url(tmp_path):
+    sec, limiter = FakeSec(200), CountingLimiter()
+    assert _fetch(sec, DiskCache(tmp_path / "c.db"), limiter) == {"cik": 320193}
+    request = sec.requests[0]
+    assert request.method == "GET"
+    assert str(request.url) == "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json"
+    assert request.headers["User-Agent"] == USER_AGENT
+    assert limiter.acquired == 1
+
+
+def test_fetch_is_cached_under_companyfacts(tmp_path):
+    sec, limiter = FakeSec(200), CountingLimiter()
+    cache = DiskCache(tmp_path / "c.db")
+    first = _fetch(sec, cache, limiter)
+    assert _fetch(sec, cache, limiter, cik="0000320193") == first
+    assert len(sec.requests) == 1 and limiter.acquired == 1
+    assert cache.get("companyfacts", {"cik": "0000320193"}) == first
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_fetch_retries_and_limits_every_attempt(tmp_path, status):
+    sec, limiter = FakeSec(status, status, 200), CountingLimiter()
+    assert _fetch(sec, DiskCache(tmp_path / "c.db"), limiter) == {"cik": 320193}
+    assert len(sec.requests) == 3 and limiter.acquired == 3
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_fetch_does_not_retry_or_cache_client_errors(tmp_path, status):
+    sec, cache = FakeSec(status), DiskCache(tmp_path / "c.db")
+    with pytest.raises(httpx.HTTPStatusError):
+        _fetch(sec, cache, CountingLimiter())
+    assert len(sec.requests) == 1
+    assert cache.get("companyfacts", {"cik": "0000320193"}) is None
+
+
+def test_fetch_gives_up_after_repeated_server_errors(tmp_path):
+    sec = FakeSec(*[500] * 5)
+    with pytest.raises(httpx.HTTPStatusError):
+        _fetch(sec, DiskCache(tmp_path / "c.db"), CountingLimiter())
+    assert len(sec.requests) == 5

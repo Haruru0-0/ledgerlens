@@ -1,9 +1,9 @@
-"""Runtime settings and the company/year scope."""
+"""Runtime settings, the company/year scope and the financial metric map."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import yaml
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -61,3 +61,31 @@ def load_companies(path: Path = Path("config/companies.yaml")) -> tuple[list[Com
     companies = [Company(ticker=c["ticker"], name=c["name"]) for c in raw["companies"]]
     years = raw["fiscal_years"]
     return companies, range(years["first"], years["last"] + 1)
+
+
+MetricKind = Literal["duration", "instant"]
+
+
+@dataclass(frozen=True)
+class MetricDef:
+    name: str
+    description: str
+    kind: MetricKind  # a figure over the fiscal year, or at its end
+    unit: str
+    tags: list[str]  # us-gaap XBRL tags, in order of preference
+    overrides: dict[str, list[str]] = field(default_factory=dict)  # ticker -> tags
+
+
+def load_metric_map(path: Path = Path("config/metrics.yaml")) -> list[MetricDef]:
+    """Return the financial metrics to extract.
+
+    A relative `path` is resolved against the repository root, not the working directory.
+    """
+    if not path.is_absolute():
+        path = _REPO_ROOT / path
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    metrics = [MetricDef(**m) for m in raw["metrics"]]
+    for metric in metrics:
+        if metric.kind not in get_args(MetricKind):
+            raise ValueError(f"metric {metric.name!r} has unknown kind {metric.kind!r}")
+    return metrics
