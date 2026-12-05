@@ -3,6 +3,8 @@ from datetime import date
 
 import edgar
 import pytest
+from edgar.exceptions import TooManyRequestsError
+from edgar.sgml.sgml_parser import SECHTMLResponseError
 
 from ledgerlens.config import Company
 from ledgerlens.ratelimit import RateLimiter
@@ -103,6 +105,24 @@ def test_download_logs_errors_and_continues(tmp_path, caplog, failing):
 
 
 @dataclass
+class FakeDocument:
+    body: str | bytes | None = "<html>primary</html>"
+    empty: bool = False
+    binary: bool = False
+
+    def is_binary(self) -> bool:
+        return self.binary
+
+    def download(self) -> str | bytes | None:
+        return self.body
+
+
+@dataclass
+class FakeHomepage:
+    primary_html_document: FakeDocument | None
+
+
+@dataclass
 class FakeFiling:
     accession_no: str
     report_date: str
@@ -115,6 +135,10 @@ class FakeFiling:
 
     def html(self) -> str | None:
         return self.body
+
+    @property
+    def homepage(self) -> FakeHomepage:
+        return FakeHomepage(FakeDocument())
 
 
 FILINGS = [
@@ -210,3 +234,55 @@ def test_edgar_source_caps_edgartools_own_request_rate(fake_edgar):
 
     EdgarSource("Test Agent test@example.com", RateLimiter(max_calls=8, period_s=1.0))
     assert os.environ["EDGAR_RATE_LIMIT_PER_SEC"] == "8"
+
+
+def _sec_error_page(self: FakeFiling) -> str:
+    """What edgartools raises when SEC answers the full-submission request with a web page."""
+    raise SECHTMLResponseError("SEC returned HTML or XML content instead of SGML")
+
+
+def _serve_primary_document(monkeypatch: pytest.MonkeyPatch, document: FakeDocument | None):
+    monkeypatch.setattr(FakeFiling, "html", _sec_error_page)
+    monkeypatch.setattr(FakeFiling, "homepage", property(lambda self: FakeHomepage(document)))
+
+
+@pytest.mark.parametrize("body", ["<html>primary</html>", b"<html>primary</html>"])
+def test_edgar_source_falls_back_to_primary_document(fake_edgar, monkeypatch, caplog, body):
+    _serve_primary_document(monkeypatch, FakeDocument(body))
+    limiter = CountingLimiter()
+    source = EdgarSource("Test Agent test@example.com", limiter)
+    meta = source.find_10k("JNJ", 2022)
+    assert meta is not None
+
+    assert source.fetch_html(meta) == "<html>primary</html>"
+    assert limiter.acquired == 2 + 3  # the listing, then submission, index page and document
+    assert "fy22" in caplog.text
+    assert "test@example.com" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "document",
+    [None, FakeDocument(empty=True), FakeDocument(binary=True), FakeDocument(body="")],
+    ids=["none", "empty", "binary", "blank-download"],
+)
+def test_edgar_source_rejects_unusable_primary_document(fake_edgar, monkeypatch, document):
+    _serve_primary_document(monkeypatch, document)
+    source = EdgarSource("Test Agent test@example.com", CountingLimiter())
+    meta = source.find_10k("JNJ", 2022)
+    assert meta is not None
+    with pytest.raises(ValueError, match="no HTML"):
+        source.fetch_html(meta)
+
+
+def test_edgar_source_does_not_fall_back_when_sec_throttles(fake_edgar, monkeypatch):
+    def throttled(self: FakeFiling) -> str:
+        raise TooManyRequestsError("https://www.sec.gov/x")
+
+    monkeypatch.setattr(FakeFiling, "html", throttled)
+    limiter = CountingLimiter()
+    source = EdgarSource("Test Agent test@example.com", limiter)
+    meta = source.find_10k("JNJ", 2022)
+    assert meta is not None
+    with pytest.raises(TooManyRequestsError):
+        source.fetch_html(meta)
+    assert limiter.acquired == 2 + 1

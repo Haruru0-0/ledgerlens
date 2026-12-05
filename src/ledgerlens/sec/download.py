@@ -95,12 +95,33 @@ class EdgarSource:
         )
 
     def fetch_html(self, meta: FilingMeta) -> str:
+        from edgar.sgml.sgml_parser import SECHTMLResponseError
+
         filing = self._found[meta.accession]
         self._limiter.acquire()
-        html: str | None = filing.html()
+        try:
+            html: str | None = filing.html()
+        except SECHTMLResponseError:
+            # SEC answered the full-submission request with a web page. edgartools falls
+            # back to the index page for other unreadable submissions, but not for this
+            # one: it takes it to mean that SEC could not be reached.
+            logger.warning(
+                "no full submission for %s, fetching the primary document", meta.accession
+            )
+            html = self._fetch_primary_document(filing)
         if not html:
             raise ValueError(f"filing {meta.accession} has no HTML document")
         return html
+
+    def _fetch_primary_document(self, filing: Any) -> str | None:
+        """Return the filing's main document, found through its index page."""
+        self._limiter.acquire()
+        document = filing.homepage.primary_html_document
+        if document is None or document.empty or document.is_binary():
+            return None
+        self._limiter.acquire()
+        content: str | bytes | None = document.download()  # raises on an HTTP error status
+        return content.decode("utf-8") if isinstance(content, bytes) else content
 
     def _list_10ks(self, ticker: str) -> list[Any]:
         if ticker not in self._listings:
