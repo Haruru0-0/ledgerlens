@@ -134,3 +134,86 @@ def test_sections_are_in_document_order(record):
 
 def test_document_without_headings_has_no_sections(record):
     assert split_10k(f"<p>{BODY}</p>", record) == []
+
+
+def _page(item_heading: str, marker: str, part: str = "PART I") -> str:
+    return f"<div>{part}</div><div>{item_heading}</div><p>{marker} {BODY}</p>"
+
+
+def test_running_page_headers_are_merged_into_one_section(record):
+    html = (
+        _page("Item 1A", "PAGE-ONE")
+        + _page("ITEM 1A. RISK FACTORS", "PAGE-TWO")
+        + _page("Item 1A", "PAGE-THREE")
+        + _page("Item 2. Properties", "PROPS", part="PART II")
+    )
+    risk, props = split_10k(html, record)
+    assert (risk.item, risk.title, props.item) == ("1A", "RISK FACTORS", "2")
+    assert all(marker in risk.text for marker in ("PAGE-ONE", "PAGE-TWO", "PAGE-THREE"))
+    assert "PART" not in risk.text
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "Item 1A of this Form 10-K under the heading Risk Factors.",
+        "Item 1A, Risk Factors, describes these matters.",
+        "Item 1A; see also the notes.",
+        "Item 1A in Part I discusses these matters.",
+    ],
+)
+def test_cross_reference_at_block_start_does_not_start_a_section(record, reference):
+    html = (
+        f"<p>Item 1A. Risk Factors</p><p>RISK {BODY}</p>"
+        f"<p>Item 7. Discussion</p><p>BEFORE {BODY}</p><p>{reference}</p><p>AFTER {BODY * 3}</p>"
+    )
+    risk, mda = split_10k(html, record)
+    assert (risk.item, mda.item) == ("1A", "7")
+    assert risk.text.startswith("RISK") and "AFTER" not in risk.text
+    assert reference in mda.text and "AFTER" in mda.text
+
+
+def _toc(*items: str) -> str:
+    rows = "".join(f"<tr><td>Item {item}. Entry</td><td>90</td></tr>" for item in items)
+    return f"<table>{rows}</table>"
+
+
+def test_last_toc_entry_does_not_win_over_a_tiny_final_item(record):
+    html = (
+        _toc("1", "1A", "7", "16")
+        + f"<p>Forward-looking statements. {BODY * 4}</p>"
+        + f"<p>Item 1. Business</p><p>{BODY}</p><p>Item 1A. Risk Factors</p><p>{BODY}</p>"
+        + f"<p>Item 7. Discussion</p><p>{BODY}</p><p>Item 16. Form 10-K Summary</p><p>None.</p>"
+    )
+    assert [s.item for s in split_10k(html, record)] == ["1", "1A", "7"]
+
+
+def test_short_body_items_do_not_hide_the_long_item_after_them(record):
+    html = "".join(f"<p>Item {i}. Entry</p><p>None.</p>" for i in ("1B", "2", "3", "4"))
+    html += f"<p>Item 5. Market</p><p>{BODY}</p>"
+    assert [s.item for s in split_10k(html, record)] == ["5"]
+
+
+def test_toc_page_headers_and_cross_references_together(record):
+    html = (
+        _toc("1", "1A", "7", "16")
+        + f"<p>Cover and front matter. {BODY * 8}</p>"
+        + _page("Item 1. Business", "BUS-ONE")
+        + _page("Item 1", "BUS-TWO")
+        + _page("Item 1A. Risk Factors", "RISK-ONE")
+        + _page("Item 1A", "RISK-TWO")
+        + _page("Item 7. Discussion", "MDA-ONE", part="PART II")
+        + "<p>Item 1A of this Form 10-K under the heading Risk Factors.</p>"
+        + _page("Item 7", "MDA-TWO", part="PART II")
+        + "<div>PART IV</div><p>Item 16. Form 10-K Summary</p><p>None.</p>"
+    )
+    secs = split_10k(html, record)
+    assert [(s.item, s.title) for s in secs] == [
+        ("1", "Business"),
+        ("1A", "Risk Factors"),
+        ("7", "Discussion"),
+    ]
+    business, risk, mda = (s.text for s in secs)
+    assert "BUS-ONE" in business and "BUS-TWO" in business and "front matter" not in business
+    assert "RISK-ONE" in risk and "RISK-TWO" in risk
+    assert "MDA-ONE" in mda and "MDA-TWO" in mda and "under the heading" in mda

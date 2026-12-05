@@ -2,6 +2,7 @@
 
 import re
 import warnings
+from typing import NamedTuple
 
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 from bs4.element import CData, NavigableString, PageElement, Tag
@@ -9,6 +10,7 @@ from bs4.element import CData, NavigableString, PageElement, Tag
 from ledgerlens.models import FilingRecord, Section
 
 MIN_BODY_CHARS = 200
+_MIN_TOC_ENTRIES = 3  # short entries in a row that mark a table of contents
 
 _SKIPPED_TAGS = {"script", "style", "ix:header"}
 _BLOCK_TAGS = {"p", "div", "table", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -21,6 +23,7 @@ _HEADING = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _TITLE_PADDING = " \t|.:-—–"
+_PART_LINE = re.compile(r"^part (?:i{1,3}|iv)\.?$\n?", re.IGNORECASE | re.MULTILINE)
 
 _DEFAULT_TITLES = {
     "1": "Business",
@@ -69,29 +72,80 @@ def split_10k(html: str, record: FilingRecord) -> list[Section]:
     An item number usually has several headings (table of contents, body); the one
     followed by the most text wins. Sections with very little text are dropped.
     """
-    text = html_to_text(html)
-    headings = list(_HEADING.finditer(text))
-    ends = [h.start() for h in headings[1:]] + [len(text)]
-    longest: dict[str, tuple[int, str, str]] = {}  # item -> (position, title, body)
-    for heading, end in zip(headings, ends, strict=False):  # no headings: `ends` is longer
-        item = heading[1].upper()
-        body = text[heading.end() : end].strip()
-        if item not in longest or len(body) > len(longest[item][2]):
-            title = heading[2].strip(_TITLE_PADDING) or _DEFAULT_TITLES[item]
-            longest[item] = (heading.start(), title, body)
+    longest: dict[str, _Run] = {}
+    for run in _without_toc_tail(_heading_runs(html_to_text(html))):
+        if run.item not in longest or len(run.body) > len(longest[run.item].body):
+            longest[run.item] = run
     return [
         Section(
             accession=record.accession,
             ticker=record.ticker,
             fiscal_year=record.fiscal_year,
-            item=item,
-            title=title,
-            text=body,
+            item=run.item,
+            title=run.title or _DEFAULT_TITLES[run.item],
+            text=run.body,
             url=record.url,
         )
-        for item, (_, title, body) in sorted(longest.items(), key=lambda kv: kv[1][0])
-        if len(body) >= MIN_BODY_CHARS
+        for run in sorted(longest.values(), key=lambda run: run.position)
+        if len(run.body) >= MIN_BODY_CHARS
     ]
+
+
+class _Run(NamedTuple):
+    """Consecutive headings of one item and the text under them."""
+
+    item: str
+    position: int
+    title: str  # empty if no heading has one
+    body: str
+
+
+def _heading_runs(text: str) -> list[_Run]:
+    """Cut `text` at its Item headings, merging neighbours that name the same item.
+
+    Some filers repeat "PART I / Item 1A" at the top of every page.
+    """
+    headings = [h for h in _HEADING.finditer(text) if not _is_cross_reference(h[2])]
+    ends = [h.start() for h in headings[1:]] + [len(text)]
+    runs: list[_Run] = []
+    for heading, end in zip(headings, ends, strict=False):  # no headings: `ends` is longer
+        item = heading[1].upper()
+        title = heading[2].strip(_TITLE_PADDING)
+        body = _PART_LINE.sub("", text[heading.end() : end].strip()).strip()
+        if runs and runs[-1].item == item:
+            previous = runs.pop()
+            body = f"{previous.body}\n\n{body}".strip()
+            runs.append(_Run(item, previous.position, previous.title or title, body))
+        else:
+            runs.append(_Run(item, heading.start(), title, body))
+    return runs
+
+
+def _is_cross_reference(after_number: str) -> bool:
+    """Whether a line starting "Item N" reads on as a sentence ("Item 7 of this report")."""
+    first = after_number.lstrip()[:1]
+    return first in (",", ";") or first.islower()
+
+
+def _without_toc_tail(runs: list[_Run]) -> list[_Run]:
+    """Drop the last table-of-contents entry if its item has a heading further on.
+
+    That entry's text runs through the front matter to the first body heading, so it
+    could outweigh a tiny real section. The other entries are too short to be kept.
+    """
+    last_index = {run.item: index for index, run in enumerate(runs)}
+    kept = []
+    short_in_a_row = 0
+    for index, run in enumerate(runs):
+        if len(run.body) < MIN_BODY_CHARS:
+            short_in_a_row += 1
+        else:
+            ends_toc = short_in_a_row >= _MIN_TOC_ENTRIES
+            short_in_a_row = 0
+            if ends_toc and last_index[run.item] > index:
+                continue
+        kept.append(run)
+    return kept
 
 
 def _render(node: PageElement, parts: list[str]) -> None:
