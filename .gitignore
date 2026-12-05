@@ -20,3 +20,7 @@ dist/
 
 # tooling
 .tiered-powers/
+
+# project memory
+graphify-out
+.claude/.memory-state
