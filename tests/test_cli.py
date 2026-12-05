@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from ledgerlens import cli
 from ledgerlens.config import Settings, get_settings
+from ledgerlens.embed import ModelUnavailable
 from ledgerlens.models import Chunk, FilingRecord, Filters, SearchHit
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.rerank import RerankQuotaExceeded
@@ -234,6 +235,7 @@ class FakeQdrantStore:
 
 class FakeEmbedder:
     quota = False
+    fits: Any = None
 
     def __init__(self) -> None:
         pass
@@ -257,13 +259,14 @@ def services(monkeypatch: pytest.MonkeyPatch) -> list[FakeQdrantStore]:
     monkeypatch.setattr(FakeEmbedder, "quota", False)
     monkeypatch.setattr(cli, "QdrantClient", lambda url: None)
     monkeypatch.setattr(cli, "QdrantStore", FakeQdrantStore)
-    monkeypatch.setattr(cli, "GeminiEmbedder", FakeEmbedder)
+    monkeypatch.setattr(cli, "build_dense_embedder", FakeEmbedder.from_settings)
     monkeypatch.setattr(cli, "Bm25Embedder", FakeEmbedder)
     return FakeQdrantStore.instances
 
 
 @pytest.mark.parametrize("command", [["ingest"], ["search", "risks"]])
-def test_missing_gemini_key_exits_2(command: list[str]) -> None:
+def test_missing_gemini_key_exits_2(monkeypatch: pytest.MonkeyPatch, command: list[str]) -> None:
+    set_env(monkeypatch, EMBED_PROVIDER="gemini")
     write_manifest(("AAPL", "320193", 2023))
     result = runner.invoke(cli.app, command)
     assert result.exit_code == 2 and "GEMINI_API_KEY" in result.output
@@ -272,14 +275,14 @@ def test_missing_gemini_key_exits_2(command: list[str]) -> None:
 def test_ingest_with_empty_manifest(
     monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore]
 ) -> None:
-    set_env(monkeypatch, GEMINI_API_KEY="test-key")
     result = runner.invoke(cli.app, ["ingest"])
     assert result.exit_code == 1 and "ledgerlens download" in result.output
     assert services == []  # no collection is created for nothing
 
 
 @pytest.mark.parametrize(
-    ("args", "collection"), [([], "chunks_fixed500"), (["--collection", "other"], "other")]
+    ("args", "collection"),
+    [([], "chunks_fixed500t_bge-base-en-v1.5"), (["--collection", "other"], "other")],
 )
 def test_ingest_prints_the_report(
     monkeypatch: pytest.MonkeyPatch,
@@ -365,7 +368,9 @@ def test_ingest_rejected_by_qdrant(
 
     result = runner.invoke(cli.app, ["ingest"])
 
-    assert_clean_failure(result, "401 Unauthorized", "http://127.0.0.1:1", "'chunks_fixed500'")
+    assert_clean_failure(
+        result, "401 Unauthorized", "http://127.0.0.1:1", "'chunks_fixed500t_bge-base-en-v1.5'"
+    )
 
 
 class FakeRetriever:
@@ -408,7 +413,7 @@ def test_search_prints_hits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "[0.5000] AAPL FY2024 Item 1A — Risk Factors" in result.output
     assert "a" * 300 in result.output and "TAIL" not in result.output
     assert "https://example.com/f" in result.output
-    assert retriever.built == ("chunks_fixed500", "hybrid", None)
+    assert retriever.built == ("chunks_fixed500t_bge-base-en-v1.5", "hybrid", None)
     assert retriever.searched == ("supply risk", Filters(), 5)
 
 
@@ -423,7 +428,8 @@ def test_search_passes_options_on(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "No results" in result.output
     assert retriever.built == ("other", "dense", "local")
     assert retriever.searched == ("q", Filters(["AAPL", "MSFT"], [2023, 2024], ["1A", "7"]), 3)
-    assert get_settings().collection == "chunks_fixed500"  # the cached settings are unchanged
+    # The cached settings are unchanged.
+    assert get_settings().collection == "chunks_fixed500t_bge-base-en-v1.5"
 
 
 @pytest.mark.parametrize("args", [["--mode", "sparse"], ["--rerank", "best"], ["-k", "0"]])
@@ -476,3 +482,65 @@ def test_search_output_survives_a_narrow_console(
     result = CliRunner(charset=charset).invoke(cli.app, ["search", "q"])
     assert result.exit_code == 0, repr(result.exception)
     assert "https://example.com/f" in result.output
+
+
+@pytest.mark.parametrize("command", [["ingest"], ["search", "risks"]])
+def test_the_other_providers_collection_is_refused(
+    services: list[FakeQdrantStore], command: list[str]
+) -> None:
+    write_manifest(("AAPL", "320193", 2023))
+    result = runner.invoke(cli.app, [*command, "--collection", "chunks_fixed500"])
+    assert result.exit_code == 2 and "other embedding provider" in result.output
+    assert services == []
+
+
+def test_bad_collection_setting_exits_2_without_traceback(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_env(monkeypatch, COLLECTION="chunks_fixed500")
+    result = runner.invoke(cli.app, ["search", "q"])
+    assert result.exit_code == 2 and "other embedding provider" in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_ingest_without_the_local_model_stops_at_the_first_filing(
+    monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore]
+) -> None:
+    write_manifest(("AAPL", "320193", 2023), ("MSFT", "789019", 2023))
+    asked: list[int] = []
+
+    def fail(self: FakeEmbedder, texts: list[str]) -> list[Any]:
+        asked.append(len(texts))
+        raise ModelUnavailable("Could not load the embedding model")
+
+    monkeypatch.setattr(FakeEmbedder, "embed_documents", fail)
+    result = runner.invoke(cli.app, ["ingest"])
+    assert_clean_failure(result, "Could not load the embedding model")
+    assert len(asked) == 1
+
+
+def test_search_without_the_local_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, FakeRetriever([], ModelUnavailable("Could not load the embedding model")))
+    result = runner.invoke(cli.app, ["search", "q"])
+    assert_clean_failure(result, "Could not load the embedding model")
+
+
+@pytest.mark.parametrize(("provider", "strategy"), [("local", "fixed500t"), ("gemini", "fixed500")])
+def test_ingest_chunks_for_the_embedding_model(
+    monkeypatch: pytest.MonkeyPatch,
+    services: list[FakeQdrantStore],
+    provider: str,
+    strategy: str,
+) -> None:
+    set_env(monkeypatch, EMBED_PROVIDER=provider, GEMINI_API_KEY="test-key")
+    write_manifest(("AAPL", "320193", 2023))
+    monkeypatch.setattr(FakeEmbedder, "fits", lambda self, text: len(text) <= 100)
+    stored: list[Chunk] = []
+
+    def upsert(self: FakeQdrantStore, chunks: list[Chunk], dense: Any, sparse: Any) -> None:
+        stored.extend(chunks)
+
+    monkeypatch.setattr(FakeQdrantStore, "upsert", upsert)
+    result = runner.invoke(cli.app, ["ingest"])
+
+    assert result.exit_code == 0, result.output
+    assert stored and {c.strategy for c in stored} == {strategy}
+    assert max(len(c.text) for c in stored) <= 100

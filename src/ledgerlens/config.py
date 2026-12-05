@@ -6,9 +6,15 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+EmbedProvider = Literal["local", "gemini"]
+# How each provider's chunks are cut. "fixed500t" also keeps a chunk within the token
+# limit of the local model.
+_STRATEGIES: dict[EmbedProvider, str] = {"local": "fixed500t", "gemini": "fixed500"}
 
 
 class Settings(BaseSettings):
@@ -19,6 +25,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
+        hide_input_in_errors=True,  # the input holds API keys
     )
 
     gemini_api_key: str | None = None
@@ -26,6 +33,14 @@ class Settings(BaseSettings):
     sec_user_agent: str | None = None
     qdrant_url: str = "http://127.0.0.1:6333"
     data_dir: Path = Path("data")
+    embed_provider: EmbedProvider = "local"
+    local_embed_model: str = "BAAI/bge-base-en-v1.5"
+    local_model_dir: Path | None = None  # DATA_DIR/models if not set
+    local_embed_batch: int = 1  # padding makes larger batches slower on a CPU
+    local_embed_threads: int | None = None  # onnxruntime's choice if not set
+    local_embed_max_tokens: int = 512  # what the local model reads of a text
+    # The settings from `embed_model` to `embed_tokens_per_minute` are Gemini's, except
+    # `embed_dim`, which is the vector size of either provider.
     embed_model: str = "gemini-embedding-001"
     embed_dim: int = 768
     embed_batch: int = 100
@@ -35,9 +50,48 @@ class Settings(BaseSettings):
     cohere_model: str = "rerank-v3.5"
     cohere_per_minute: int = 10
     sec_per_second: int = 8
-    collection: str = "chunks_fixed500"
+    collection: str = ""  # if not set, named after the embedding provider
     reranker: Literal["none", "cohere", "local", "auto"] = "auto"
     local_reranker_model: str = "BAAI/bge-reranker-base"
+
+    @model_validator(mode="after")
+    def _resolve_collection(self) -> "Settings":
+        if not self.collection:
+            self.collection = self._default_collection(self.embed_provider)
+        self._check_collection()
+        return self
+
+    @property
+    def chunk_strategy(self) -> str:
+        """The name of the way chunks are cut for the embedding provider."""
+        return _STRATEGIES[self.embed_provider]
+
+    @property
+    def model_dir(self) -> Path:
+        """Where the files of the local embedding model are kept."""
+        return self.local_model_dir or self.data_dir / "models"
+
+    def with_collection(self, collection: str) -> "Settings":
+        """A copy that uses `collection`, checked like the COLLECTION setting."""
+        copy = self.model_copy(update={"collection": collection})
+        copy._check_collection()
+        return copy
+
+    def _default_collection(self, provider: EmbedProvider) -> str:
+        name = f"chunks_{_STRATEGIES[provider]}"
+        if provider == "gemini":
+            return name
+        return f"{name}_{self.local_embed_model.rsplit('/', 1)[-1]}"
+
+    def _check_collection(self) -> None:
+        """Refuse the other provider's default collection: their vectors must not mix."""
+        other: EmbedProvider = "gemini" if self.embed_provider == "local" else "local"
+        if self.collection == self._default_collection(other):
+            raise ValueError(
+                f"collection {self.collection!r} belongs to the other embedding provider "
+                f"({other}), but EMBED_PROVIDER is {self.embed_provider}. "
+                "Unset COLLECTION or choose another name."
+            )
 
 
 @lru_cache

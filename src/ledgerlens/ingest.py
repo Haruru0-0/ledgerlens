@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,8 +13,8 @@ import httpx
 from qdrant_client.http.exceptions import ResponseHandlingException
 
 from ledgerlens.chunking import chunk_section
-from ledgerlens.embed import SparseVec
-from ledgerlens.models import Chunk, FilingRecord
+from ledgerlens.embed import ModelUnavailable, SparseVec
+from ledgerlens.models import Chunk, FilingRecord, Section
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.sec.sections import split_10k
 
@@ -100,13 +100,15 @@ def ingest_filings(
     sparse: SparseDocumentEmbedder,
     state: IngestState,
     collection: str,
+    chunker: Callable[[Section], list[Chunk]] = chunk_section,
 ) -> IngestReport:
     """Write the chunks of each filing not yet ingested into `collection` to `store`.
 
     `store` must be the store of `collection`. A filing marked as done is skipped only if
     the store still has all its chunks. A filing that fails or yields no chunks is logged
     and left for the next run. Running out of quota ends the run; a store that
-    cannot be reached raises `ResponseHandlingException`.
+    cannot be reached raises `ResponseHandlingException`, and an embedding model that
+    cannot be loaded raises `ModelUnavailable`.
     """
     report = IngestReport()
     for record in records:
@@ -125,7 +127,7 @@ def ingest_filings(
                     stored,
                     recorded,
                 )
-            n_chunks = _ingest_one(record, name, data_dir, store, dense, sparse)
+            n_chunks = _ingest_one(record, name, data_dir, store, dense, sparse, chunker)
             if n_chunks:
                 state.mark_done(record.accession, collection, n_chunks)
         except DailyQuotaExceeded as e:
@@ -135,7 +137,7 @@ def ingest_filings(
             )
             break
         except Exception as e:
-            if _is_unreachable(e):
+            if isinstance(e, ModelUnavailable) or _is_unreachable(e):
                 raise  # every later filing would fail too, after spending quota on it
             logger.exception("failed to ingest %s", name)
             continue
@@ -159,6 +161,7 @@ def _ingest_one(
     store: ChunkStore,
     dense: DocumentEmbedder,
     sparse: SparseDocumentEmbedder,
+    chunker: Callable[[Section], list[Chunk]],
 ) -> int:
     """Replace the stored chunks of one filing; return how many it has now.
 
@@ -169,7 +172,7 @@ def _ingest_one(
     found = {section.item for section in sections}
     if missing := [item for item in _MAIN_ITEMS if item not in found]:
         logger.warning("%s: no section for Item %s", name, ", ".join(missing))
-    chunks = [chunk for section in sections for chunk in chunk_section(section)]
+    chunks = [chunk for section in sections for chunk in chunker(section)]
     if not chunks:
         logger.error("%s: no chunks, so it is not marked as done", name)
         return 0

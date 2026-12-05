@@ -5,16 +5,19 @@ import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import Annotated, Any, NoReturn
 
 import httpx
 import typer
+from pydantic import ValidationError
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from ledgerlens.cache import DiskCache
+from ledgerlens.chunking import chunk_section
 from ledgerlens.config import Company, Settings, get_settings, load_companies, load_metric_map
-from ledgerlens.embed import Bm25Embedder, GeminiEmbedder
+from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
 from ledgerlens.ingest import IngestState, ingest_filings
 from ledgerlens.models import FilingRecord, Filters, SearchHit
 from ledgerlens.numbers.facts import (
@@ -47,7 +50,7 @@ def _setup() -> None:
 @app.command()
 def download() -> None:
     """Download the 10-K filings in scope from SEC EDGAR."""
-    s = get_settings()
+    s = _settings()
     user_agent = _require_user_agent(s)
     companies, years = load_companies()
     source = EdgarSource(user_agent, _sec_limiter(s))
@@ -62,7 +65,7 @@ def download() -> None:
 @app.command()
 def load_numbers() -> None:
     """Load the key XBRL metrics of the downloaded companies into DuckDB."""
-    s = get_settings()
+    s = _settings()
     user_agent = _require_user_agent(s)
     records = _require_manifest(s)
     companies, years = load_companies()
@@ -94,16 +97,22 @@ def ingest(
     collection: Annotated[str | None, typer.Option(help="Qdrant collection to fill.")] = None,
 ) -> None:
     """Chunk, embed and store the downloaded filings. Safe to run again."""
-    s = _settings_for(collection)
-    _require_gemini_key(s)
+    s = _settings(collection)
+    _require_embed_key(s)
     records = _require_manifest(s)
-    dense = GeminiEmbedder.from_settings(s, _cache(s))
+    dense = build_dense_embedder(s, _cache(s))
     sparse = Bm25Embedder()
     store = QdrantStore(QdrantClient(url=s.qdrant_url), s.collection, s.embed_dim)
     state = IngestState(s.data_dir / "state.db")
-    with _qdrant_errors(s):
-        store.ensure_collection()
-        report = ingest_filings(records, s.data_dir, store, dense, sparse, state, s.collection)
+    chunker = partial(chunk_section, strategy=s.chunk_strategy, fits=dense.fits)
+    try:
+        with _qdrant_errors(s):
+            store.ensure_collection()
+            report = ingest_filings(
+                records, s.data_dir, store, dense, sparse, state, s.collection, chunker
+            )
+    except ModelUnavailable as e:
+        _fail(str(e), 1)
     typer.echo(f"Collection: {s.collection}")
     typer.echo(f"Ingested: {report.ingested} filings ({report.chunks} chunks)")
     typer.echo(f"Skipped: {report.skipped} filings already ingested")
@@ -129,8 +138,8 @@ def search(
     collection: Annotated[str | None, typer.Option(help="Qdrant collection to search.")] = None,
 ) -> None:
     """Search the ingested filings."""
-    s = _settings_for(collection)
-    _require_gemini_key(s)
+    s = _settings(collection)
+    _require_embed_key(s)
     if (rerank or s.reranker) == "cohere" and not s.cohere_api_key:
         _fail("COHERE_API_KEY is not set. Add it to .env or choose another --rerank.", 2)
     filters = Filters(
@@ -142,7 +151,7 @@ def search(
     try:
         with _qdrant_errors(s):
             hits = retriever.search(query, filters, k=k)
-    except (DailyQuotaExceeded, RerankQuotaExceeded) as e:
+    except (DailyQuotaExceeded, RerankQuotaExceeded, ModelUnavailable) as e:
         _fail(str(e), 1)
     if not hits:
         typer.echo("No results.")
@@ -197,9 +206,19 @@ def _qdrant_errors(s: Settings) -> Iterator[None]:
         _fail(f"Qdrant at {where} answered {e.status_code} {e.reason_phrase}.", 1)
 
 
-def _settings_for(collection: str | None) -> Settings:
-    s = get_settings()
-    return s if collection is None else s.model_copy(update={"collection": collection})
+def _settings(collection: str | None = None) -> Settings:
+    """The settings, with `collection` in place of the configured one if given."""
+    try:
+        s = get_settings()
+        return s if collection is None else s.with_collection(collection)
+    except ValidationError as e:
+        problems = [
+            ": ".join([*(str(part).upper() for part in err["loc"]), err["msg"]])
+            for err in e.errors()
+        ]
+        _fail("Bad settings. " + "; ".join(problems), 2)
+    except ValueError as e:
+        _fail(str(e), 2)
 
 
 def _cache(s: Settings) -> DiskCache:
@@ -216,8 +235,8 @@ def _require_user_agent(s: Settings) -> str:
     return s.sec_user_agent
 
 
-def _require_gemini_key(s: Settings) -> None:
-    if not s.gemini_api_key:
+def _require_embed_key(s: Settings) -> None:
+    if s.embed_provider == "gemini" and not s.gemini_api_key:
         _fail("GEMINI_API_KEY is not set. Add it to .env.", 2)
 
 

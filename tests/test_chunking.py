@@ -1,3 +1,4 @@
+import re
 from itertools import pairwise
 from uuid import NAMESPACE_URL, uuid5
 
@@ -176,3 +177,50 @@ def test_large_section_is_chunked():
     assert all(c.text == s.text[c.start_char : c.end_char] for c in chunks)
     assert all(len(c.text) <= 2000 for c in chunks)
     assert chunks[-1].end_char == len(s.text)
+
+
+def within(limit: int):
+    """A model limit of `limit` tokens, where every digit and every word is a token."""
+    return lambda text: len(re.findall(r"\d|[^\d\s]+", text)) <= limit
+
+
+TABLE = "\n".join(f"Row {n:03d} | 123456789 | 987654321" for n in range(60))
+
+
+def test_a_loose_token_limit_changes_nothing(section_5000_chars):
+    assert chunk_section(section_5000_chars, fits=within(10_000)) == chunk_section(
+        section_5000_chars
+    )
+
+
+def test_every_chunk_fits_the_token_limit(section_5000_chars):
+    fits = within(120)
+    chunks = chunk_section(section_5000_chars, fits=fits)
+    assert all(fits(c.text) for c in chunks)
+    assert len(chunks) > len(chunk_section(section_5000_chars))
+    assert_invariants(section_5000_chars, chunks, 2000)
+
+
+def test_a_dense_table_without_sentences_is_cut_between_lines():
+    section = make_section(f"The table.\n\n{TABLE}\n\nAfter the table.")
+    fits = within(100)
+    chunks = chunk_section(section, fits=fits)
+    assert all(fits(c.text) for c in chunks)
+    assert_invariants(section, chunks, 2000)
+    for c in chunks:  # whole rows
+        assert c.end_char == len(section.text) or section.text[c.end_char] == "\n"
+
+
+def test_text_without_any_space_is_cut_to_fit():
+    section = make_section("7" * 1000)
+    fits = within(64)
+    chunks = chunk_section(section, fits=fits)
+    assert all(fits(c.text) for c in chunks)
+    assert_invariants(section, chunks, 2000)
+
+
+def test_overlap_is_shortened_to_fit_the_token_limit():
+    sentence = "Sales rose in every region this year."  # 7 tokens
+    text = " ".join([sentence] * 4) + "\n\n" + " ".join([sentence] * 3)
+    chunks = chunk_section(make_section(text), fits=within(30))
+    assert [len(c.text.split(".")) - 1 for c in chunks] == [4, 4]  # one repeated, not four

@@ -8,13 +8,20 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from google.genai import errors, types
 
 from ledgerlens import embed
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
-from ledgerlens.embed import Bm25Embedder, GeminiEmbedder
+from ledgerlens.embed import (
+    Bm25Embedder,
+    GeminiEmbedder,
+    LocalEmbedder,
+    ModelUnavailable,
+    build_dense_embedder,
+)
 from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer
 
 DIM = 4
@@ -536,3 +543,179 @@ def test_bm25_documents_and_query_share_token_ids(bm25: Bm25Embedder) -> None:
     assert query_vals == [1.0, 1.0]
     assert len(set(doc_vals)) == 2  # term frequency weights the document side
     assert bm25.embed_documents([]) == []
+
+
+BGE = "BAAI/bge-base-en-v1.5"
+BGE_PREFIX = "Represent this sentence for searching relevant passages: "
+
+
+class FakeLocalModel:
+    """Stands in for fastembed's `TextEmbedding`: records what it is asked to embed."""
+
+    def __init__(self, dim: int = DIM) -> None:
+        self.dim = dim
+        self.calls: list[tuple[str, list[str]]] = []
+        self.fail_on_call: int | None = None
+
+    def token_count(self, text: str) -> int:
+        """One token a character, truncated at 10 as fastembed truncates at 512."""
+        return min(len(text), 10)
+
+    def passage_embed(self, texts: list[str], **kwargs: Any) -> Any:
+        return self._embed("passage", list(texts))
+
+    def query_embed(self, query: str, **kwargs: Any) -> Any:
+        return self._embed("query", [query])
+
+    def _embed(self, kind: str, texts: list[str]) -> Any:
+        self.calls.append((kind, texts))
+        if len(self.calls) == self.fail_on_call:
+            raise KeyboardInterrupt
+        return iter([np.array(unit(t), dtype=np.float32) for t in texts])
+
+
+def local(tmp_path: Path, model: FakeLocalModel, name: str = BGE, batch: int = 16) -> LocalEmbedder:
+    return LocalEmbedder(
+        name, DIM, batch, DiskCache(tmp_path / "c.db"), tmp_path / "models", model=model
+    )
+
+
+def test_local_documents_are_embedded_without_a_prefix(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    v = local(tmp_path, model).embed_documents(["a", "bb"])
+    assert model.calls == [("passage", ["a", "bb"])]
+    assert v == [pytest.approx(unit(t)) for t in ["a", "bb"]]
+    assert all(type(x) is float for x in v[0])
+
+
+def test_local_bge_queries_get_the_instruction_of_the_model_card(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    v = local(tmp_path, model).embed_query("revenue")
+    assert model.calls == [("query", [BGE_PREFIX + "revenue"])]
+    assert v == pytest.approx(unit(BGE_PREFIX + "revenue"))
+
+
+def test_local_queries_of_other_models_are_left_alone(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    local(tmp_path, model, name="some/other-model").embed_query("revenue")
+    assert model.calls == [("query", ["revenue"])]
+
+
+def test_local_vectors_are_cached_by_model_and_kind(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    e = local(tmp_path, model)
+    first = e.embed_documents(["a"])
+    assert e.embed_documents(["a"]) == first
+    assert len(model.calls) == 1
+    e.embed_query("a")
+    e.embed_query("a")
+    assert [kind for kind, _ in model.calls] == ["passage", "query"]
+    local(tmp_path, model, name="some/other-model").embed_documents(["a"])
+    assert len(model.calls) == 3
+
+
+def test_local_batches_hold_texts_of_similar_length_once_each(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    texts = ["aaaa", "a", "aaa", "a", "aa"]
+    v = local(tmp_path, model, batch=2).embed_documents(texts)
+    assert model.calls == [("passage", ["a", "aa"]), ("passage", ["aaa", "aaaa"])]
+    assert v == [pytest.approx(unit(t)) for t in texts]
+
+
+def test_local_interrupted_run_resumes_after_the_finished_batches(tmp_path: Path) -> None:
+    model = FakeLocalModel()
+    model.fail_on_call = 2
+    e = local(tmp_path, model, batch=2)
+    with pytest.raises(KeyboardInterrupt):
+        e.embed_documents(["a", "bb", "ccc"])
+    e.embed_documents(["a", "bb", "ccc"])
+    assert [texts for _, texts in model.calls] == [["a", "bb"], ["ccc"], ["ccc"]]
+
+
+def test_local_wrong_dimension_is_an_error_and_not_cached(tmp_path: Path) -> None:
+    model = FakeLocalModel(dim=DIM)
+    e = local(tmp_path, model)
+    e.dim = DIM + 1
+    for _ in range(2):
+        with pytest.raises(ValueError, match="EMBED_DIM"):
+            e.embed_documents(["a"])
+    assert len(model.calls) == 2
+
+
+def test_local_model_is_loaded_on_first_use_into_the_model_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loaded: list[tuple[str, dict[str, Any]]] = []
+    model = FakeLocalModel()
+
+    def load(name: str, **kwargs: Any) -> FakeLocalModel:
+        loaded.append((name, kwargs))
+        return model
+
+    monkeypatch.setattr(embed, "TextEmbedding", load)
+    s = Settings(_env_file=None, data_dir=tmp_path, embed_dim=DIM, local_embed_threads=3)
+    e = LocalEmbedder.from_settings(s, DiskCache(tmp_path / "c.db"))
+    assert loaded == []
+    e.embed_documents(["a"])
+    e.embed_query("b")
+    assert loaded == [(BGE, {"cache_dir": str(tmp_path / "models"), "threads": 3})]
+    assert e.batch == s.local_embed_batch
+
+
+def test_local_cached_vectors_need_no_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v = local(tmp_path, FakeLocalModel()).embed_documents(["a"])
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the model must not be loaded")
+
+    monkeypatch.setattr(embed, "TextEmbedding", forbidden)
+    e = LocalEmbedder(BGE, DIM, 16, DiskCache(tmp_path / "c.db"), tmp_path / "models")
+    assert e.embed_documents(["a"]) == v
+
+
+def test_local_model_that_cannot_be_loaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("Could not load model from any source")
+
+    monkeypatch.setattr(embed, "TextEmbedding", broken)
+    e = LocalEmbedder(BGE, DIM, 16, DiskCache(tmp_path / "c.db"), tmp_path / "models")
+    with pytest.raises(ModelUnavailable, match=BGE):
+        e.embed_documents(["a"])
+
+
+def test_build_dense_embedder_defaults_to_local_without_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolate_settings(tmp_path, monkeypatch)
+    s = Settings(_env_file=None, gemini_api_key=None, data_dir=tmp_path)
+    assert isinstance(build_dense_embedder(s, DiskCache(tmp_path / "c.db")), LocalEmbedder)
+
+
+def test_build_dense_embedder_can_use_gemini(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolate_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(embed.genai, "Client", lambda *, api_key: FakeClient())
+    s = Settings(
+        _env_file=None, embed_provider="gemini", gemini_api_key="placeholder", data_dir=tmp_path
+    )
+    assert isinstance(build_dense_embedder(s, DiskCache(tmp_path / "c.db")), GeminiEmbedder)
+
+
+def test_local_text_fits_if_the_model_does_not_truncate_it(tmp_path: Path) -> None:
+    e = local(tmp_path, FakeLocalModel())
+    e.max_tokens = 10
+    assert e.fits("a" * 9)
+    # A count at the limit may be a truncated one.
+    assert not e.fits("a" * 10) and not e.fits("a" * 50)
+
+
+def test_local_token_limit_comes_from_the_settings(tmp_path: Path) -> None:
+    s = Settings(_env_file=None, data_dir=tmp_path, local_embed_max_tokens=256)
+    assert LocalEmbedder.from_settings(s, DiskCache(tmp_path / "c.db")).max_tokens == 256
+
+
+def test_gemini_chunks_are_not_limited_by_tokens(tmp_path: Path) -> None:
+    assert make_embedder(FakeClient(), tmp_path).fits is None

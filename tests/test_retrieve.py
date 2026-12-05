@@ -6,7 +6,7 @@ import pytest
 from ledgerlens import retrieve
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
-from ledgerlens.embed import SparseVec
+from ledgerlens.embed import GeminiEmbedder, LocalEmbedder, SparseVec
 from ledgerlens.models import Chunk, Filters, SearchHit
 from ledgerlens.rerank import CohereReranker, LocalReranker, RerankQuotaExceeded
 from ledgerlens.retrieve import Retriever, build_retriever
@@ -127,12 +127,14 @@ def offline(monkeypatch):
     monkeypatch.setattr(retrieve, "QdrantClient", FakeQdrantClient)
     monkeypatch.setattr(retrieve, "Bm25Embedder", FakeBm25)
     monkeypatch.setattr("ledgerlens.rerank.TextCrossEncoder", forbidden)
+    monkeypatch.setattr("ledgerlens.embed.TextEmbedding", forbidden)
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
 
 
 def build(tmp_path, cohere_key: str | None = None, reranker: str = "auto", **kwargs: Any):
     s = Settings(
         _env_file=None,
-        gemini_api_key="test",
         cohere_api_key=cohere_key,
         reranker=reranker,
         data_dir=tmp_path,
@@ -145,7 +147,8 @@ def test_build_auto_with_cohere_key(offline, tmp_path):
     assert isinstance(r.reranker, CohereReranker)
     assert isinstance(r.fallback, LocalReranker)
     assert isinstance(r.sparse, FakeBm25)
-    assert r.store.collection == "chunks_fixed500" and r.store.dim == 768
+    assert isinstance(r.dense, LocalEmbedder)
+    assert r.store.collection == "chunks_fixed500t_bge-base-en-v1.5" and r.store.dim == 768
     assert r.store.client.kwargs == {"url": "http://127.0.0.1:6333"}
 
 
@@ -175,3 +178,16 @@ def test_build_dense_mode_has_no_sparse(offline, tmp_path):
 def test_build_cohere_without_key(offline, tmp_path):
     with pytest.raises(ValueError, match="COHERE_API_KEY"):
         build(tmp_path, rerank="cohere")
+
+
+def test_build_with_the_gemini_provider(offline, tmp_path, monkeypatch):
+    monkeypatch.setattr("ledgerlens.embed.genai.Client", lambda *, api_key: object())
+    s = Settings(
+        _env_file=None,
+        embed_provider="gemini",
+        gemini_api_key="test",
+        reranker="none",
+        data_dir=tmp_path,
+    )
+    r = build_retriever(s, DiskCache(tmp_path / "c.db"))
+    assert isinstance(r.dense, GeminiEmbedder) and r.store.collection == "chunks_fixed500"

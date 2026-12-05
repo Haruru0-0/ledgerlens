@@ -7,7 +7,7 @@ from qdrant_client import QdrantClient
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
-from ledgerlens.embed import Bm25Embedder, GeminiEmbedder, SparseVec
+from ledgerlens.embed import Bm25Embedder, SparseVec, build_dense_embedder
 from ledgerlens.models import Filters, SearchHit
 from ledgerlens.rerank import CohereReranker, LocalReranker, Reranker, RerankQuotaExceeded
 from ledgerlens.store import QdrantStore
@@ -84,7 +84,7 @@ def build_retriever(
     fallback if there is a Cohere key, and the local model alone otherwise.
     """
     reranker, fallback = _build_rerankers(s, cache, rerank or s.reranker)
-    dense = GeminiEmbedder.from_settings(s, cache)
+    dense = build_dense_embedder(s, cache)
     sparse = Bm25Embedder() if mode == "hybrid" else None
     store = QdrantStore(QdrantClient(url=s.qdrant_url), s.collection, s.embed_dim)
     return Retriever(store, dense, sparse, reranker, fallback)

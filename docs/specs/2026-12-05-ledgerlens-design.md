@@ -62,7 +62,7 @@ The story it should let the owner tell in an interview: *"I built X, measured it
 - **Budget: free tiers only, for now** (owner's decision). Gemini free tier, Cohere trial key, SEC data free. A paid key may be added later, and switching must need only a config or `.env` change, never a code change: rate limits, model names and keys all come from config. This shapes the build:
   - **Everything is cached on disk:** embeddings, reranker results, LLM and judge responses, keyed by input + model. Re-running anything unchanged costs zero calls.
   - **A shared rate limiter** with retry and backoff respects each API's per-minute and per-day limits, which are set in config because free-tier limits change.
-  - **Long jobs are resumable.** Embedding about 10,000 chunks and full eval runs may take more than a day on free limits. They save progress and continue where they stopped.
+  - **Long jobs are resumable.** Embedding about 15,000 chunks takes about 2 to 3 hours on the local CPU model, and full eval runs may take more than a day on free limits. They save progress and continue where they stopped.
   - **Two eval sizes:** a ~30-question dev set for everyday iteration, and the full ~100 only at milestones.
   - **Ablations focus on retrieval metrics,** which need only query embeddings and reranking, not LLM answers. That makes them cheap. Only the "agent vs. single-shot" comparison needs full answer runs.
   - **Cohere's trial key has a small monthly call limit,** so the local `bge-reranker-base` (free, CPU) is the fallback main reranker if Cohere runs out. Cached Cohere results still count for the comparison.
@@ -79,8 +79,8 @@ The story it should let the owner tell in an interview: *"I built X, measured it
 | Language / tooling | Python 3.12, `uv`, `ruff`, `mypy`, `pytest` |
 | Data source | SEC EDGAR via `edgartools`: 10-K documents plus XBRL financial facts |
 | Parsing | `edgartools` + BeautifulSoup on the HTML filings (not PDF). Docling is not needed |
-| Vector database | **Qdrant**, hybrid search: dense (Gemini) + sparse (BM25 via `fastembed`) |
-| Embeddings | Gemini `gemini-embedding-001` (main). BGE-M3 only for a comparison run on a subset |
+| Vector database | **Qdrant**, hybrid search: dense (local or Gemini) + sparse (BM25 via `fastembed`) |
+| Embeddings | Local `BAAI/bge-base-en-v1.5` via `fastembed` on the CPU, 768 dimensions (main, changed 5 December 2026: see 7.2). Gemini `gemini-embedding-001` selectable with `EMBED_PROVIDER=gemini`. BGE-M3 only for a comparison run on a subset |
 | Reranker | Cohere Rerank (main). Local `bge-reranker-base` for comparison |
 | Numbers database | **DuckDB** (a file, no server) |
 | LLM | Gemini Flash-class model for agent and answers. Model name set in config. Claude optional |
@@ -106,8 +106,8 @@ The list lives in a config file and can change.
 
 1. **Download** each 10-K and its XBRL facts with `edgartools` and save the raw files to `data/raw/`. Re-running skips files already downloaded.
 2. **Split into sections** by 10-K Item (Item 1 Business, Item 1A Risk Factors, Item 7 MD&A, and so on). Keep metadata: company, ticker, fiscal year, item, section title, filing URL, and accession number.
-3. **Chunk** each section. Default: about 500 tokens with overlap, never crossing a section boundary. One other strategy is implemented for the ablation (section 8).
-4. **Embed and store** in Qdrant with dense + sparse vectors and the metadata as payload. Each chunk has a stable ID (a hash of filing + section + position), so re-ingesting replaces chunks instead of duplicating them.
+3. **Chunk** each section. Default: about 500 tokens (2,000 characters) with overlap, never crossing a section boundary. For the local embedding model a chunk is also kept within its 512-token input limit, counted with its own tokenizer (strategy `fixed500t`): by characters alone, 13% of chunks (mostly tables) were over the limit and silently cut. This turns 14,303 chunks into 14,875. One other strategy is implemented for the ablation (section 8).
+4. **Embed and store** in Qdrant with dense + sparse vectors and the metadata as payload. Dense vectors come from a local model by default, because Gemini's free tier embeds only 1,000 texts per day and the corpus is about 14,000 chunks (about two weeks). Each provider has its own default collection, so their vectors are never mixed. The model reads at most 512 tokens of a text. BGE's query instruction is added to queries only (`fastembed` does not add it). Each chunk has a stable ID (a hash of filing + section + position), so re-ingesting replaces chunks instead of duplicating them.
 5. **Load numbers** into DuckDB: a tidy `facts` table (company, fiscal_year, fiscal_year_end, metric, value, unit, source_accession) for a fixed list of key metrics (revenue, net income, operating income, R&D expense, total assets, cash, and so on). A short `metrics` table describes each metric so the agent knows what exists.
    - **Fiscal years** are each company's own fiscal year as reported in XBRL, not calendar years. `fiscal_year_end` is stored, and answers that compare companies say that year-ends differ.
    - **Restated numbers:** the value from the most recent filing wins.
@@ -179,7 +179,7 @@ Run on the text questions, changing one thing at a time from the baseline:
 | Search type | dense only vs. hybrid |
 | Reranker | none vs. Cohere vs. local bge-reranker-base |
 | Chunking | ~500 tokens fixed vs. one alternative (for example section-aware ~1,000 tokens) |
-| Embedding model | Gemini vs. BGE-M3 (subset, run once on CPU) |
+| Embedding model | local bge-base-en-v1.5 vs. Gemini and BGE-M3 (subset) |
 | Agent vs. single-shot | agent vs. plain "retrieve once then answer" on all question types |
 
 Results are saved as files and turned into the README table. If an option makes no difference, say so honestly, as StaffMind did.
