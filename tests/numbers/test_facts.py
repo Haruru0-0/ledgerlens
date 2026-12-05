@@ -40,6 +40,18 @@ def _entry(
     return entry
 
 
+def _anchor(
+    end: str = "2023-12-31",
+    start: str = "2023-01-01",
+    *,
+    filed: str = "2024-02-01",
+    form: str = "10-K",
+    accn: str = "a-1",
+) -> dict[str, Any]:
+    """An annual figure of no metric; it fixes the period end of the filing `accn`."""
+    return _entry(1, end, start=start, filed=filed, form=form, accn=accn)
+
+
 def _facts(unit: str = "USD", **tags: list[dict[str, Any]]) -> dict[str, Any]:
     return {"facts": {"us-gaap": {t: {"units": {unit: e}} for t, e in tags.items()}}}
 
@@ -73,7 +85,7 @@ def test_missing_metric_is_none_not_zero():
 
 
 def test_reported_zero_is_kept_as_zero():
-    facts = _facts(Assets=[_entry(0, "2023-12-31")])
+    facts = _facts(ProfitLoss=[_anchor()], Assets=[_entry(0, "2023-12-31")])
     assert _row(facts, "total_assets").value == 0.0
 
 
@@ -95,30 +107,31 @@ def test_one_row_per_metric_and_year_even_without_facts():
     ],
 )
 def test_duration_span_limits(start, expected):
-    facts = _facts(Revenues=[_entry(7, "2023-12-31", start=start)])
+    facts = _facts(ProfitLoss=[_anchor()], Revenues=[_entry(7, "2023-12-31", start=start)])
     assert _row(facts, "revenue").value == expected
 
 
 def test_instant_metric_ignores_entries_with_a_start():
-    facts = _facts(Assets=[_entry(7, "2023-12-31", start="2023-01-01")])
+    facts = _facts(ProfitLoss=[_anchor()], Assets=[_entry(7, "2023-12-31", start="2023-01-01")])
     assert _row(facts, "total_assets").value is None
 
 
 @pytest.mark.parametrize("form", ["10-Q", "10-K/A", "8-K"])
 def test_only_10k_entries_count(form):
-    facts = _facts(Assets=[_entry(7, "2023-12-31", form=form)])
+    facts = _facts(ProfitLoss=[_anchor()], Assets=[_entry(7, "2023-12-31", form=form)])
     assert _row(facts, "total_assets").value is None
 
 
 def test_other_units_are_ignored():
-    facts = _facts("EUR", Assets=[_entry(7, "2023-12-31")])
+    facts = _facts("EUR", ProfitLoss=[_anchor()], Assets=[_entry(7, "2023-12-31")])
     assert _row(facts, "total_assets").value is None
 
 
-def test_period_ending_early_january_belongs_to_previous_year():
+@pytest.mark.parametrize("end", ["2023-01-01", "2023-01-07"])
+def test_period_ending_early_january_belongs_to_previous_year(end):
     facts = _facts(
-        Revenues=[_entry(7, "2023-01-01", start="2022-01-02")],
-        Assets=[_entry(9, "2023-01-07")],
+        Revenues=[_entry(7, end, start="2022-01-02")],
+        Assets=[_entry(9, end)],
     )
     rows = extract_facts(facts, CO, METRICS, range(2022, 2024))
     values = {(r.fiscal_year, r.metric): r.value for r in rows}
@@ -126,27 +139,114 @@ def test_period_ending_early_january_belongs_to_previous_year():
     assert values[2023, "revenue"] is None and values[2023, "total_assets"] is None
 
 
-def test_latest_end_beats_later_filed_interim_balance():
+def test_adoption_balance_on_january_first_is_not_the_year_end_balance():
     facts = _facts(
+        ProfitLoss=[_anchor()],
         Assets=[
-            _entry(400, "2023-06-30", filed="2025-02-01", accn="interim"),
-            _entry(500, "2023-12-31", filed="2024-02-01", accn="original"),
+            _entry(500, "2023-12-31"),
+            _entry(510, "2024-01-01", filed="2025-02-01", accn="a-2"),
+        ],
+    )
+    row = _row(facts, "total_assets")
+    assert (row.value, row.fiscal_year_end) == (500, date(2023, 12, 31))
+
+
+def test_instant_after_september_year_end_is_not_the_year_end_balance():
+    facts = _facts(
+        ProfitLoss=[_anchor("2023-09-30", "2022-10-01")],
+        Assets=[
+            _entry(500, "2023-09-30"),
+            _entry(450, "2023-10-27", filed="2024-11-01", accn="a-2"),
+        ],
+    )
+    row = _row(facts, "total_assets")
+    assert (row.value, row.fiscal_year_end) == (500, date(2023, 9, 30))
+
+
+def test_interim_only_instant_is_missing():
+    facts = _facts(ProfitLoss=[_anchor()], Assets=[_entry(400, "2023-06-30")])
+    row = _row(facts, "total_assets")
+    assert row.value is None and row.fiscal_year_end is None
+
+
+def test_annual_span_not_ending_at_the_year_end_is_ignored():
+    facts = _facts(
+        ProfitLoss=[_anchor()],
+        Revenues=[_entry(7, "2023-06-30", start="2022-07-01")],
+    )
+    assert _row(facts, "revenue").value is None
+
+
+def test_year_without_an_anchor_is_missing():
+    facts = _facts(Assets=[_entry(500, "2023-12-31")])
+    assert _row(facts, "total_assets").value is None
+
+
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        _anchor(form="10-Q"),
+        _anchor(start="2023-10-01"),  # a quarter
+    ],
+)
+def test_only_annual_figures_of_a_10k_anchor_a_year(anchor):
+    facts = _facts(ProfitLoss=[anchor], Assets=[_entry(500, "2023-12-31")])
+    assert _row(facts, "total_assets").value is None
+
+
+def test_anchor_may_come_from_any_unit():
+    facts = _facts(Assets=[_entry(500, "2023-12-31")])
+    facts["facts"]["us-gaap"]["EarningsPerShareBasic"] = {"units": {"USD/shares": [_anchor()]}}
+    assert _row(facts, "total_assets").value == 500
+
+
+def test_filing_is_anchored_at_its_latest_annual_period():
+    # The comparative year inside the same filing must not move the anchor of that filing.
+    facts = _facts(
+        ProfitLoss=[_anchor(), _anchor("2022-12-31", "2022-01-01")],
+        Assets=[_entry(400, "2022-12-31"), _entry(500, "2023-12-31")],
+    )
+    assert _row(facts, "total_assets", 2023).value == 500
+    assert _row(facts, "total_assets", 2022).value is None  # no filing of its own here
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_latest_filed_accession_decides_a_disputed_year_end(reverse):
+    anchors = [
+        _anchor("2023-06-30", "2022-07-01", filed="2023-08-01", accn="old"),
+        _anchor(filed="2024-02-01", accn="new"),
+    ]
+    facts = _facts(
+        ProfitLoss=anchors[::-1] if reverse else anchors,
+        Assets=[_entry(400, "2023-06-30"), _entry(500, "2023-12-31")],
+    )
+    assert _row(facts, "total_assets").value == 500
+
+
+def test_latest_filed_wins_among_year_end_balances():
+    facts = _facts(
+        ProfitLoss=[_anchor()],
+        Assets=[
             _entry(505, "2023-12-31", filed="2024-08-01", accn="restated"),
-        ]
+            _entry(500, "2023-12-31", filed="2024-02-01", accn="original"),
+            _entry(400, "2023-06-30", filed="2025-02-01", accn="interim"),
+        ],
     )
     row = _row(facts, "total_assets")
     assert (row.value, row.source_accession) == (505, "restated")
-    assert row.fiscal_year_end == date(2023, 12, 31)
 
 
 def test_first_tag_with_a_value_wins_per_year():
     new_tag = "RevenueFromContractWithCustomerExcludingAssessedTax"
     facts = _facts(
         **{
-            "Revenues": [_entry(1, "2022-12-31", start="2022-01-01")],
+            "Revenues": [
+                _entry(1, "2022-12-31", start="2022-01-01", accn="fy22"),
+                _entry(9, "2023-06-30", start="2022-07-01", accn="fy23"),  # not the year end
+            ],
             new_tag: [
-                _entry(2, "2022-12-31", start="2022-01-01", filed="2025-01-01"),
-                _entry(3, "2023-12-31", start="2023-01-01"),
+                _entry(2, "2022-12-31", start="2022-01-01", filed="2025-01-01", accn="fy22"),
+                _entry(3, "2023-12-31", start="2023-01-01", accn="fy23"),
             ],
         }
     )
@@ -264,15 +364,17 @@ class CountingLimiter(RateLimiter):
 
 
 class FakeSec:
-    """Answers with the given statuses in turn; 200 carries a small body."""
+    """Answers with the given statuses or errors in turn; 200 carries a small body."""
 
-    def __init__(self, *statuses: int) -> None:
+    def __init__(self, *statuses: int | type[httpx.TransportError]) -> None:
         self.statuses = list(statuses)
         self.requests: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         status = self.statuses.pop(0)
+        if not isinstance(status, int):
+            raise status("simulated", request=request)
         return httpx.Response(status, json={"cik": 320193} if status == 200 else None)
 
 
@@ -311,6 +413,13 @@ def test_fetch_retries_and_limits_every_attempt(tmp_path, status):
     sec, limiter = FakeSec(status, status, 200), CountingLimiter()
     assert _fetch(sec, DiskCache(tmp_path / "c.db"), limiter) == {"cik": 320193}
     assert len(sec.requests) == 3 and limiter.acquired == 3
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout])
+def test_fetch_retries_transport_errors(tmp_path, error):
+    sec, limiter = FakeSec(error, 200), CountingLimiter()
+    assert _fetch(sec, DiskCache(tmp_path / "c.db"), limiter) == {"cik": 320193}
+    assert len(sec.requests) == 2 and limiter.acquired == 2
 
 
 @pytest.mark.parametrize("status", [403, 404])

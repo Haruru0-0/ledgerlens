@@ -43,8 +43,8 @@ def fetch_companyfacts(
 ) -> dict[str, Any]:
     """Return the XBRL company facts of `cik` from the cache or from SEC.
 
-    Rate limiting (429) and server errors are retried; every attempt counts against
-    `limiter`. Other HTTP errors raise `httpx.HTTPStatusError`.
+    Transport errors, rate limiting (429) and server errors are retried; every attempt
+    counts against `limiter`. Other HTTP errors raise `httpx.HTTPStatusError`.
     """
     key = {"cik": f"{cik:0>10}"}
     cached: dict[str, Any] | None = cache.get("companyfacts", key)
@@ -72,14 +72,16 @@ def extract_facts(
 ) -> list[FactRow]:
     """Return one row per metric and fiscal year, taken from 10-K filings.
 
-    The first of the metric's tags with a value for the year wins. A metric without
-    a value gets a row with `value=None`.
+    Only figures for the period ending on the company's fiscal year end count. The first
+    of the metric's tags with such a value for the year wins. A metric without one, and
+    every metric of a year whose end no 10-K shows, gets a row with `value=None`.
     """
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
+    year_ends = _fiscal_year_ends(gaap)
     rows = []
     for metric in metrics:
         tags = metric.overrides.get(company.ticker, metric.tags)
-        by_tag = [(tag, _annual_entries(gaap, tag, metric)) for tag in tags]
+        by_tag = [(tag, _year_end_entries(gaap, tag, metric, year_ends)) for tag in tags]
         for year in years:
             tag, entry = next(
                 ((tag, entries[year]) for tag, entries in by_tag if year in entries),
@@ -133,34 +135,63 @@ def load_facts_duckdb(rows: list[FactRow], metrics: list[MetricDef], db_path: Pa
         con.commit()
 
 
-def _annual_entries(gaap: dict[str, Any], tag: str, metric: MetricDef) -> dict[int, dict[str, Any]]:
+def _fiscal_year_ends(gaap: dict[str, Any]) -> dict[int, str]:
+    """Return the end date of each fiscal year that a 10-K reports on.
+
+    A filing's period end is the latest end of its annual figures, whatever the tag;
+    earlier ones are comparatives. If filings disagree on a year, the latest filed wins.
+    """
+    periods: dict[str, tuple[str, str]] = {}  # accession -> (filed, period end)
+    for concept in gaap.values():
+        for entries in concept.get("units", {}).values():
+            for entry in entries:
+                if entry.get("form") != "10-K" or not _is_annual(entry):
+                    continue
+                best = periods.get(entry["accn"])
+                if best is None or entry["end"] > best[1]:  # ISO dates sort as strings
+                    periods[entry["accn"]] = (entry["filed"], entry["end"])
+    # In filing order, so that later filings overwrite earlier ones.
+    return {fiscal_year_of(date.fromisoformat(end)): end for _, end in sorted(periods.values())}
+
+
+def _year_end_entries(
+    gaap: dict[str, Any], tag: str, metric: MetricDef, year_ends: dict[int, str]
+) -> dict[int, dict[str, Any]]:
     """Return the entry of `tag` to use for each fiscal year that has one.
 
-    The latest period end wins, which passes over interim balances; among entries for
-    that date, the latest filed one wins, so restatements replace original figures.
+    The period must end exactly on the year end, which rules out interim balances and
+    balances dated shortly after it. The latest filed entry wins, so restatements
+    replace original figures.
     """
     chosen: dict[int, dict[str, Any]] = {}
     for entry in gaap.get(tag, {}).get("units", {}).get(metric.unit, []):
         if entry.get("form") != "10-K" or not _matches_kind(entry, metric):
             continue
         year = fiscal_year_of(date.fromisoformat(entry["end"]))
+        if entry["end"] != year_ends.get(year):
+            continue
         best = chosen.get(year)
-        # ISO dates sort as strings.
-        if best is None or (entry["end"], entry["filed"]) > (best["end"], best["filed"]):
+        if best is None or entry["filed"] > best["filed"]:
             chosen[year] = entry
     return chosen
 
 
 def _matches_kind(entry: dict[str, Any], metric: MetricDef) -> bool:
-    start = entry.get("start")
     if metric.kind == "instant":
-        return start is None
+        return entry.get("start") is None
+    return _is_annual(entry)
+
+
+def _is_annual(entry: dict[str, Any]) -> bool:
+    start = entry.get("start")
     if start is None:
         return False
     return (date.fromisoformat(entry["end"]) - date.fromisoformat(start)).days in _ANNUAL_DAYS
 
 
 def _is_retryable(error: Exception) -> bool:
+    if isinstance(error, httpx.TransportError):  # timeouts, connection failures
+        return True
     if not isinstance(error, httpx.HTTPStatusError):
         return False
     status = error.response.status_code
