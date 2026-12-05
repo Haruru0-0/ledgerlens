@@ -135,10 +135,13 @@ def _without_toc_tail(runs: list[_Run]) -> list[_Run]:
 
     Only the headings that open the document can be the table of contents: several
     short ones, most of whose items come back later, then the first long one. Tiny
-    items elsewhere are real sections and say nothing about the item after them.
+    items elsewhere are real sections and say nothing about the item after them. If the
+    long item is already among the short ones, it is the body heading after the table.
     """
     tail = next((i for i, run in enumerate(runs) if len(run.body) >= MIN_BODY_CHARS), 0)
     if tail < _MIN_TOC_ENTRIES:
+        return runs
+    if runs[tail].item in {run.item for run in runs[:tail]}:
         return runs
     later = {run.item for run in runs[tail + 1 :]}
     recurring = sum(run.item in later for run in runs[:tail])
