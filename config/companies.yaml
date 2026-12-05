@@ -1,0 +1,12 @@
+fiscal_years: {first: 2020, last: 2024}
+companies:
+  - {ticker: AAPL, name: Apple}
+  - {ticker: MSFT, name: Microsoft}
+  - {ticker: GOOGL, name: Alphabet}
+  - {ticker: AMZN, name: Amazon}
+  - {ticker: NVDA, name: NVIDIA}
+  - {ticker: TSLA, name: Tesla}
+  - {ticker: JPM, name: JPMorgan Chase}
+  - {ticker: JNJ, name: Johnson & Johnson}
+  - {ticker: XOM, name: ExxonMobil}
+  - {ticker: WMT, name: Walmart}

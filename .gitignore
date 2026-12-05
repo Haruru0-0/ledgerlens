@@ -1,0 +1,22 @@
+# secrets
+.env
+
+# data and local services
+data/
+qdrant_storage/
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# tooling
+.tiered-powers/
