@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -114,7 +115,8 @@ class FakeQdrantClient:
 
 
 class FakeBm25:
-    pass
+    def __init__(self, model_dir: Path) -> None:
+        self.model_dir = model_dir
 
 
 @pytest.fixture
@@ -146,7 +148,8 @@ def test_build_auto_with_cohere_key(offline, tmp_path):
     r = build(tmp_path, cohere_key="test")
     assert isinstance(r.reranker, CohereReranker)
     assert isinstance(r.fallback, LocalReranker)
-    assert isinstance(r.sparse, FakeBm25)
+    assert isinstance(r.sparse, FakeBm25) and r.sparse.model_dir == tmp_path / "models"
+    assert r.fallback.model_dir == tmp_path / "models"
     assert isinstance(r.dense, LocalEmbedder)
     assert r.store.collection == "chunks_fixed500t_bge-base-en-v1.5" and r.store.dim == 768
     assert r.store.client.kwargs == {"url": "http://127.0.0.1:6333"}
@@ -156,6 +159,7 @@ def test_build_auto_without_cohere_key(offline, tmp_path):
     r = build(tmp_path)
     assert isinstance(r.reranker, LocalReranker) and r.fallback is None
     assert r.reranker.model_name == "BAAI/bge-reranker-base"
+    assert r.reranker.model_dir == tmp_path / "models"
 
 
 @pytest.mark.parametrize(

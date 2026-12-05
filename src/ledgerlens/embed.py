@@ -335,8 +335,9 @@ def build_dense_embedder(s: Settings, cache: DiskCache) -> GeminiEmbedder | Loca
 class Bm25Embedder:
     """Sparse BM25 vectors, computed locally with fastembed."""
 
-    def __init__(self) -> None:
-        self._model = SparseTextEmbedding("Qdrant/bm25")
+    def __init__(self, model_dir: Path) -> None:
+        """Load the model files, downloading them if they are not in `model_dir`."""
+        self._model = SparseTextEmbedding("Qdrant/bm25", cache_dir=str(model_dir))
 
     def embed_documents(self, texts: list[str]) -> list[SparseVec]:
         return _to_sparse_vecs(self._model.embed(texts))

@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run pytest -v
       - run: uv run ruff check .
       - run: uv run ruff format --check .

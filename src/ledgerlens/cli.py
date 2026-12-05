@@ -101,7 +101,7 @@ def ingest(
     _require_embed_key(s)
     records = _require_manifest(s)
     dense = build_dense_embedder(s, _cache(s))
-    sparse = Bm25Embedder()
+    sparse = Bm25Embedder(s.model_dir)
     store = QdrantStore(QdrantClient(url=s.qdrant_url), s.collection, s.embed_dim)
     state = IngestState(s.data_dir / "state.db")
     chunker = partial(chunk_section, strategy=s.chunk_strategy, fits=dense.fits)

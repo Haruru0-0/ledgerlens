@@ -85,7 +85,7 @@ def build_retriever(
     """
     reranker, fallback = _build_rerankers(s, cache, rerank or s.reranker)
     dense = build_dense_embedder(s, cache)
-    sparse = Bm25Embedder() if mode == "hybrid" else None
+    sparse = Bm25Embedder(s.model_dir) if mode == "hybrid" else None
     store = QdrantStore(QdrantClient(url=s.qdrant_url), s.collection, s.embed_dim)
     return Retriever(store, dense, sparse, reranker, fallback)
 
@@ -98,7 +98,7 @@ def _build_rerankers(
         return None, None
     if rerank == "cohere":
         return CohereReranker.from_settings(s, cache), None
-    local = LocalReranker(s.local_reranker_model)
+    local = LocalReranker(s.local_reranker_model, s.model_dir)
     if rerank == "auto" and s.cohere_api_key:
         return CohereReranker.from_settings(s, cache), local
     return local, None

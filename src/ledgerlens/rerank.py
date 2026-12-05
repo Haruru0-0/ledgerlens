@@ -3,6 +3,7 @@
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Protocol
 
 import cohere
@@ -117,19 +118,20 @@ class CohereReranker:
 class LocalReranker:
     """Reranking with a cross-encoder that runs on this machine."""
 
-    def __init__(self, model_name: str) -> None:
+    def __init__(self, model_name: str, model_dir: Path) -> None:
         self.model_name = model_name
+        self.model_dir = model_dir
         self._model: TextCrossEncoder | None = None
 
     def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]:
         """Return the best `top_k` hits by the cross-encoder's score.
 
-        The first call loads the model, downloading it if needed.
+        The first call loads the model, downloading it if it is not in `model_dir`.
         """
         if not hits:
             return []
         if self._model is None:
-            self._model = TextCrossEncoder(self.model_name)
+            self._model = TextCrossEncoder(self.model_name, cache_dir=str(self.model_dir))
         scores = self._model.rerank(query, [hit.chunk.text for hit in hits])
         return _best(hits, scores, top_k)
 

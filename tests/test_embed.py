@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from fastembed.common.utils import define_cache_dir
 from google.genai import errors, types
 
 from ledgerlens import embed
@@ -517,9 +518,23 @@ def test_quota_day_follows_pacific_time(utc: datetime, expected: date) -> None:
     assert embed._pacific_today(utc) == expected
 
 
+def test_bm25_is_loaded_from_the_model_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    loaded: list[tuple[str, dict[str, Any]]] = []
+
+    def load(name: str, **kwargs: Any) -> object:
+        loaded.append((name, kwargs))
+        return object()
+
+    monkeypatch.setattr(embed, "SparseTextEmbedding", load)
+    Bm25Embedder(tmp_path / "models")
+    assert loaded == [("Qdrant/bm25", {"cache_dir": str(tmp_path / "models")})]
+
+
 @pytest.fixture(scope="module")
 def bm25() -> Bm25Embedder:
-    return Bm25Embedder()
+    # The real model, kept in fastembed's own cache (FASTEMBED_CACHE_PATH, or the temp
+    # folder): a test must not write into DATA_DIR, nor fetch the files on every run.
+    return Bm25Embedder(define_cache_dir())
 
 
 # The first run downloads the model, and Hugging Face warns on Windows without symlinks.

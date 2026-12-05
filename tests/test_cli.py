@@ -237,8 +237,11 @@ class FakeEmbedder:
     quota = False
     fits: Any = None
 
-    def __init__(self) -> None:
-        pass
+    sparse_dirs: ClassVar[list[Path]] = []  # the model dirs given to the BM25 fake
+
+    def __init__(self, model_dir: Path | None = None) -> None:
+        if model_dir is not None:
+            self.sparse_dirs.append(model_dir)
 
     @classmethod
     def from_settings(cls, s: Settings, cache: Any) -> "FakeEmbedder":
@@ -257,6 +260,7 @@ def services(monkeypatch: pytest.MonkeyPatch) -> list[FakeQdrantStore]:
     monkeypatch.setattr(FakeQdrantStore, "server", {})
     monkeypatch.setattr(FakeQdrantStore, "errors", {})
     monkeypatch.setattr(FakeEmbedder, "quota", False)
+    monkeypatch.setattr(FakeEmbedder, "sparse_dirs", [])
     monkeypatch.setattr(cli, "QdrantClient", lambda url: None)
     monkeypatch.setattr(cli, "QdrantStore", FakeQdrantStore)
     monkeypatch.setattr(cli, "build_dense_embedder", FakeEmbedder.from_settings)
@@ -301,6 +305,7 @@ def test_ingest_prints_the_report(
     assert "Ingested: 0" in second.output and "Skipped: 1" in second.output
     assert services[0].collection == collection and services[0].dim == 768
     assert services[0].log == ["ensure", "delete", "upsert"]
+    assert FakeEmbedder.sparse_dirs == [Path("data") / "models"] * 2
     assert Path("data/state.db").exists()
 
 
@@ -544,3 +549,11 @@ def test_ingest_chunks_for_the_embedding_model(
     assert result.exit_code == 0, result.output
     assert stored and {c.strategy for c in stored} == {strategy}
     assert max(len(c.text) for c in stored) <= 100
+
+
+def test_a_zero_rate_setting_exits_2_without_traceback(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_env(monkeypatch, SEC_USER_AGENT=USER_AGENT, SEC_PER_SECOND="0")
+    result = runner.invoke(cli.app, ["download"])
+    assert result.exit_code == 2, result.output
+    assert "Bad settings. SEC_PER_SECOND:" in result.output
+    assert isinstance(result.exception, SystemExit)

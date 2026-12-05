@@ -1,7 +1,9 @@
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from ledgerlens.config import Settings, get_settings, load_companies
 
@@ -120,3 +122,67 @@ def test_a_refused_collection_does_not_show_the_keys(no_env: None) -> None:
 def test_the_local_provider_has_a_token_limited_chunk_strategy(no_env: None) -> None:
     s = settings()
     assert s.chunk_strategy == "fixed500t" and s.local_embed_max_tokens == 512
+
+
+_POSITIVE = [
+    "local_embed_batch",
+    "local_embed_threads",
+    "local_embed_max_tokens",
+    "embed_dim",
+    "embed_batch",
+    "embed_per_minute",
+    "embed_per_day",
+    "embed_tokens_per_minute",
+    "cohere_per_minute",
+    "sec_per_second",
+]
+
+
+def test_every_numeric_setting_is_checked_to_be_positive() -> None:
+    numeric = []
+    for name, schema in Settings.model_json_schema()["properties"].items():
+        options = [o for o in schema.get("anyOf", [schema]) if o.get("type") != "null"]
+        if any(o.get("type") in ("integer", "number") for o in options):
+            assert all(o.get("exclusiveMinimum") == 0 for o in options), name
+            numeric.append(name)
+    assert sorted(numeric) == sorted(_POSITIVE)
+
+
+@pytest.mark.parametrize("name", _POSITIVE)
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_count_or_size_must_be_positive(
+    no_env: None, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name.upper(), value)
+    with pytest.raises(ValidationError) as caught:
+        settings()
+    assert [err["loc"] for err in caught.value.errors()] == [(name,)]
+
+
+@pytest.mark.parametrize("name", _POSITIVE)
+def test_one_is_an_accepted_count_or_size(
+    no_env: None, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(name.upper(), "1")
+    assert getattr(settings(), name) == 1
+
+
+_ENV_EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
+_ENV_LINE = re.compile(r"^(?:# )?([A-Z][A-Z0-9_]*=.*)$", re.MULTILINE)
+
+
+def test_env_example_lists_every_setting() -> None:
+    text = _ENV_EXAMPLE.read_text(encoding="utf-8")
+    listed = [line.partition("=")[0] for line in _ENV_LINE.findall(text)]
+    assert sorted(listed) == sorted(name.upper() for name in Settings.model_fields)
+
+
+def test_a_copy_of_env_example_loads_the_defaults(no_env: None) -> None:
+    assert Settings(_env_file=_ENV_EXAMPLE) == settings()
+
+
+def test_the_values_shown_in_env_example_are_the_defaults(no_env: None, tmp_path: Path) -> None:
+    text = _ENV_EXAMPLE.read_text(encoding="utf-8")
+    uncommented = tmp_path / "all.env"
+    uncommented.write_text("\n".join(_ENV_LINE.findall(text)), encoding="utf-8")
+    assert Settings(_env_file=uncommented) == settings()

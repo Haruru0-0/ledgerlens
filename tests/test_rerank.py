@@ -205,10 +205,10 @@ def test_cohere_from_settings_without_key(tmp_path):
 
 
 class FakeCrossEncoder:
-    loaded: ClassVar[list[str]] = []
+    loaded: ClassVar[list[tuple[str, str]]] = []  # (model name, cache dir)
 
-    def __init__(self, model_name: str) -> None:
-        self.loaded.append(model_name)
+    def __init__(self, model_name: str, cache_dir: str) -> None:
+        self.loaded.append((model_name, cache_dir))
 
     def rerank(self, query: str, documents: Iterable[str]) -> Iterable[float]:
         return (float(len(d)) for d in documents)
@@ -221,17 +221,17 @@ def cross_encoder(monkeypatch):
     return FakeCrossEncoder
 
 
-def test_local_loads_lazily_and_once(cross_encoder):
-    rr = LocalReranker("some/model")
+def test_local_loads_lazily_and_once_into_the_model_dir(cross_encoder, tmp_path):
+    rr = LocalReranker("some/model", tmp_path)
     assert rr.rerank("q", [], 3) == []
     assert cross_encoder.loaded == []
     rr.rerank("q", HITS, 3)
     rr.rerank("q", HITS, 3)
-    assert cross_encoder.loaded == ["some/model"]
+    assert cross_encoder.loaded == [("some/model", str(tmp_path))]
 
 
-def test_local_sorts_by_score(cross_encoder):
-    hits = LocalReranker("some/model").rerank("q", HITS, 3)
+def test_local_sorts_by_score(cross_encoder, tmp_path):
+    hits = LocalReranker("some/model", tmp_path).rerank("q", HITS, 3)
     assert ids(hits) == ["c1", "c3", "c4"]
     assert [h.score for h in hits] == [5.0, 4.0, 3.0]
-    assert len(LocalReranker("some/model").rerank("q", HITS, 50)) == 5
+    assert len(LocalReranker("some/model", tmp_path).rerank("q", HITS, 50)) == 5

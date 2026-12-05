@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
-from pydantic import model_validator
+from pydantic import PositiveInt, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -36,20 +36,23 @@ class Settings(BaseSettings):
     embed_provider: EmbedProvider = "local"
     local_embed_model: str = "BAAI/bge-base-en-v1.5"
     local_model_dir: Path | None = None  # DATA_DIR/models if not set
-    local_embed_batch: int = 1  # padding makes larger batches slower on a CPU
-    local_embed_threads: int | None = None  # onnxruntime's choice if not set
-    local_embed_max_tokens: int = 512  # what the local model reads of a text
+    local_embed_batch: PositiveInt = 1  # padding makes larger batches slower on a CPU
+    local_embed_threads: PositiveInt | None = None  # onnxruntime's choice if not set
+    local_embed_max_tokens: PositiveInt = 512  # what the local model reads of a text
     # The settings from `embed_model` to `embed_tokens_per_minute` are Gemini's, except
     # `embed_dim`, which is the vector size of either provider.
     embed_model: str = "gemini-embedding-001"
-    embed_dim: int = 768
-    embed_batch: int = 100
-    embed_per_minute: int = 100
-    embed_per_day: int = 1000
-    embed_tokens_per_minute: int = 30000
+    embed_dim: PositiveInt = 768
+    embed_batch: PositiveInt = 100
+    embed_per_minute: PositiveInt = 100
+    # A cap on requests (every attempt, retries too) per Pacific day. Gemini's free tier
+    # instead caps embedded texts, at 1,000 a day, and a request holds up to `embed_batch`
+    # of them: this setting does not keep a run within Google's cap, which shows as a 429.
+    embed_per_day: PositiveInt = 1000
+    embed_tokens_per_minute: PositiveInt = 30000
     cohere_model: str = "rerank-v3.5"
-    cohere_per_minute: int = 10
-    sec_per_second: int = 8
+    cohere_per_minute: PositiveInt = 10
+    sec_per_second: PositiveInt = 8
     collection: str = ""  # if not set, named after the embedding provider
     reranker: Literal["none", "cohere", "local", "auto"] = "auto"
     local_reranker_model: str = "BAAI/bge-reranker-base"
@@ -68,7 +71,7 @@ class Settings(BaseSettings):
 
     @property
     def model_dir(self) -> Path:
-        """Where the files of the local embedding model are kept."""
+        """Where the files of the local models (embedding, BM25, reranking) are kept."""
         return self.local_model_dir or self.data_dir / "models"
 
     def with_collection(self, collection: str) -> "Settings":
