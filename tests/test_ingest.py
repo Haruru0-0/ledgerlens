@@ -218,8 +218,8 @@ def test_quota_stops_cleanly_and_resumes(tmp_path: Path, env_two_filings: Env) -
     r1 = run(env, tmp_path)
     assert r1.ingested == 1
     assert r1.stopped_reason == (
-        "Daily quota for gemini reached. "
-        "Already-embedded chunks are cached; re-run tomorrow to continue."
+        "A quota for gemini was reached (see any warning above). "
+        "Already-embedded chunks are cached; re-run later to continue."
     )
     assert env.store.deleted == [env.records[0].accession]  # the second one is untouched
     env.dense.raise_quota_after_calls = None

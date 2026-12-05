@@ -105,7 +105,7 @@ def ingest_filings(
 
     `store` must be the store of `collection`. A filing marked as done is skipped only if
     the store still has all its chunks. A filing that fails or yields no chunks is logged
-    and left for the next run. Running out of daily quota ends the run; a store that
+    and left for the next run. Running out of quota ends the run; a store that
     cannot be reached raises `ResponseHandlingException`.
     """
     report = IngestReport()
@@ -130,8 +130,8 @@ def ingest_filings(
                 state.mark_done(record.accession, collection, n_chunks)
         except DailyQuotaExceeded as e:
             report.stopped_reason = (
-                f"Daily quota for {e.name} reached. "
-                "Already-embedded chunks are cached; re-run tomorrow to continue."
+                f"A quota for {e.name} was reached (see any warning above). "
+                "Already-embedded chunks are cached; re-run later to continue."
             )
             break
         except Exception as e:

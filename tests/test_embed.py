@@ -1,6 +1,7 @@
 import json
 import logging
 import math
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -261,9 +262,9 @@ def test_token_estimate_is_a_third_of_the_length_rounded_up(text: str, tokens: i
     assert embed._estimate_tokens(text) == tokens
 
 
-def test_batches_are_packed_up_to_the_token_budget(tmp_path: Path) -> None:
+def test_batches_are_packed_up_to_three_quarters_of_the_token_budget(tmp_path: Path) -> None:
     e, models = timed(tmp_path, max_tokens=100)
-    texts = [text_of(40, "a"), text_of(60, "b"), text_of(1, "c"), text_of(99, "d")]
+    texts = [text_of(30, "a"), text_of(45, "b"), text_of(1, "c"), text_of(74, "d")]
     v = e.embed_documents(texts)
     assert [c.contents for c in models.calls] == [texts[:2], texts[2:]]
     assert v == [pytest.approx(unit(t)) for t in texts]
@@ -298,6 +299,79 @@ def test_retries_count_against_the_token_budget(tmp_path: Path) -> None:
     assert models.sent_at == [0.0, 60.0]
 
 
+def test_a_batch_just_over_three_quarters_of_the_budget_is_split(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100)
+    texts = [text_of(38, "a"), text_of(38, "b")]
+    e.embed_documents(texts)
+    assert [c.contents for c in models.calls] == [[t] for t in texts]
+
+
+def test_request_limit_holds_when_the_tokens_force_a_wait(tmp_path: Path) -> None:
+    e, models = timed(tmp_path, max_tokens=100, batch=1, per_minute=2)
+    e.embed_documents([text_of(n, c) for n, c in [(70, "a"), (70, "b"), (10, "c"), (10, "d")]])
+    assert models.sent_at == [0.0, 60.0, 60.0, 120.0]
+
+
+def token_429() -> errors.APIError:
+    """A 429 for the tokens-per-minute quota, which is named only in the details."""
+    quota = "EmbedContentTokensPerMinutePerProjectPerModel-FreeTier"
+    return errors.APIError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "You exceeded your current quota",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [{"violations": [{"quotaId": quota}]}],
+            }
+        },
+    )
+
+
+def test_a_batch_over_the_token_quota_is_split_in_half(tmp_path: Path) -> None:
+    fc = FakeClient()
+    fc.models.script = [token_429() for _ in range(6)]
+    texts = ["a", "bb", "ccc", "dddd", "eeeee"]
+    v = make_embedder(fc, tmp_path).embed_documents(texts)
+    assert [c.contents for c in fc.calls[6:]] == [texts[:2], texts[2:]]
+    assert v == [pytest.approx(unit(t)) for t in texts]
+
+
+def test_halves_are_split_again_if_needed(tmp_path: Path) -> None:
+    fc = FakeClient()
+    fc.models.script = [token_429() for _ in range(12)]
+    texts = ["a", "bb", "ccc", "dddd"]
+    v = make_embedder(fc, tmp_path).embed_documents(texts)
+    assert [c.contents for c in fc.calls[12:]] == [["a"], ["bb"], ["ccc", "dddd"]]
+    assert v == [pytest.approx(unit(t)) for t in texts]
+
+
+def test_a_finished_half_stays_cached_when_the_other_fails(tmp_path: Path) -> None:
+    fc = FakeClient()
+    fc.models.script = [*(token_429() for _ in range(6)), None, api_error(400)]
+    e = make_embedder(fc, tmp_path)
+    with pytest.raises(errors.APIError):
+        e.embed_documents(["a", "bb"])
+    e.embed_documents(["a", "bb"])
+    assert [c.contents for c in fc.calls[6:]] == [["a"], ["bb"], ["bb"]]
+
+
+def test_a_single_text_over_the_token_quota_stops(tmp_path: Path) -> None:
+    fc = FakeClient()
+    fc.models.script = [token_429() for _ in range(6)]
+    with pytest.raises(DailyQuotaExceeded):
+        make_embedder(fc, tmp_path).embed_documents(["a"])
+    assert len(fc.calls) == 6
+
+
+def test_other_429s_do_not_split_the_batch(tmp_path: Path) -> None:
+    fc = FakeClient()
+    fc.models.script = [api_error(429) for _ in range(6)]
+    with pytest.raises(DailyQuotaExceeded):
+        make_embedder(fc, tmp_path).embed_documents(["a", "bb"])
+    assert [c.contents for c in fc.calls] == [["a", "bb"]] * 6
+
+
 def test_token_window_is_measured_from_when_the_request_is_sent(tmp_path: Path) -> None:
     e, models = timed(tmp_path, max_tokens=100, batch=1, per_minute=1)
     e.embed_documents([text_of(10, "a"), text_of(60, "b")])
@@ -306,28 +380,39 @@ def test_token_window_is_measured_from_when_the_request_is_sent(tmp_path: Path) 
     assert models.sent_at == [0.0, 60.0, 120.0]
 
 
+def isolate_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's `.env` and `EMBED_*` variables out of `Settings`."""
+    monkeypatch.chdir(tmp_path)  # no .env here
+    for name in list(os.environ):
+        if name.upper().startswith("EMBED_"):
+            monkeypatch.delenv(name)
+
+
 def test_default_settings_pace_an_ingest_within_the_free_tier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.chdir(tmp_path)  # no .env here
-    for name in ("EMBED_BATCH", "EMBED_PER_MINUTE", "EMBED_PER_DAY", "EMBED_TOKENS_PER_MINUTE"):
-        monkeypatch.delenv(name, raising=False)
+    isolate_settings(tmp_path, monkeypatch)
     t = FakeTime()
     fc = FakeClient()
     fc.models = TimedModels(t)
     monkeypatch.setattr(embed.genai, "Client", lambda *, api_key: fc)
     settings = Settings(gemini_api_key="placeholder", data_dir=tmp_path, embed_dim=DIM)
     e = GeminiEmbedder.from_settings(settings, DiskCache(tmp_path / "c.db"))
-    assert e.pacer.max_tokens == 30_000 and e.pacer.period_s == 60
-    e.pacer = TokenPacer(e.pacer.max_tokens, 60, clock=t.clock, sleep=t.sleep)
+    # Two seconds of slack: the server counts a request a little after it is sent.
+    assert e.pacer.max_tokens == 30_000 and e.pacer.period_s == 62
+    e.pacer = TokenPacer(e.pacer.max_tokens, e.pacer.period_s, clock=t.clock, sleep=t.sleep)
     e.embed_documents([f"{i:03}" + "a" * 1997 for i in range(100)])  # 667 tokens each
-    assert [len(c.contents) for c in fc.calls] == [44, 44, 12]
-    assert fc.models.sent_at == [0.0, 60.0, 120.0]
+    assert [len(c.contents) for c in fc.calls] == [33, 33, 33, 1]
+    assert fc.models.sent_at == [0.0, 62.0, 124.0, 124.0]
+    # Headroom: even at 2.5 characters per token a request stays within the quota.
+    assert max(sum(map(len, c.contents)) for c in fc.calls) / 2.5 < 30_000
 
 
 def test_surviving_429_logs_the_api_message_without_the_key(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    isolate_settings(tmp_path, monkeypatch)
+    t = FakeTime()
     key = "placeholder-key-value"
     message = f"Quota exceeded: EmbedContentTokensPerMinute-FreeTier (key {key})"
     fc = FakeClient()
@@ -338,8 +423,9 @@ def test_surviving_429_logs_the_api_message_without_the_key(
     monkeypatch.setattr(embed.genai, "Client", lambda *, api_key: fc)
     settings = Settings(gemini_api_key=key, data_dir=tmp_path, embed_dim=DIM)
     e = GeminiEmbedder.from_settings(settings, DiskCache(tmp_path / "c.db"))
-    e._sleep = lambda s: None
-    e.pacer = TokenPacer(1_000_000, 60)
+    e._sleep = t.sleep
+    e.limiter = RateLimiter(100, 60, clock=t.clock, sleep=t.sleep)
+    e.pacer = TokenPacer(30_000, 62, clock=t.clock, sleep=t.sleep)
     with caplog.at_level(logging.WARNING, logger="ledgerlens"), pytest.raises(DailyQuotaExceeded):
         e.embed_documents(["a"])
     assert "Quota exceeded: EmbedContentTokensPerMinute-FreeTier (key [redacted])" in caplog.text

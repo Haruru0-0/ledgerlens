@@ -119,6 +119,27 @@ def test_pacer_sends_an_oversized_request_alone() -> None:
     assert t.slept == [pytest.approx(60.0), pytest.approx(60.0)]
 
 
+def test_pacer_wait_does_not_record() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    pacer.wait(80)
+    pacer.wait(80)
+    assert t.slept == []
+    pacer.record(80)
+    pacer.wait(80)
+    assert t.slept == [pytest.approx(60.0)]
+
+
+def test_pacer_window_starts_when_the_tokens_are_recorded() -> None:
+    t = FakeTime()
+    pacer = make_pacer(t)
+    pacer.wait(80)
+    t.now = 30.0
+    pacer.record(80)
+    pacer.acquire(80)
+    assert t.now == pytest.approx(90.0)
+
+
 def test_with_retry_backs_off_then_succeeds() -> None:
     calls: list[int] = []
     slept: list[float] = []

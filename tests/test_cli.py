@@ -311,7 +311,7 @@ def test_ingest_stopped_by_quota_exits_0(
     result = runner.invoke(cli.app, ["ingest"])
 
     assert result.exit_code == 0, result.output
-    assert "Daily quota for gemini reached" in result.output
+    assert "A quota for gemini was reached" in result.output
 
 
 def unreachable() -> ResponseHandlingException:

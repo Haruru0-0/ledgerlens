@@ -115,7 +115,12 @@ class TokenPacer:
         self._sent: deque[tuple[float, int]] = deque()  # (time, tokens)
 
     def acquire(self, tokens: int) -> None:
-        """Wait until `tokens` more fit in the window and record them.
+        """Wait until `tokens` more fit in the window and record them."""
+        self.wait(tokens)
+        self.record(tokens)
+
+    def wait(self, tokens: int) -> None:
+        """Wait until `tokens` more fit in the window, without recording them.
 
         A request larger than the whole budget waits for an empty window.
         """
@@ -124,9 +129,12 @@ class TokenPacer:
             while self._sent and self._sent[0][0] + self.period_s <= now:
                 self._sent.popleft()
             if not self._sent or sum(n for _, n in self._sent) + tokens <= self.max_tokens:
-                break
+                return
             self._sleep(self._sent[0][0] + self.period_s - now)
-        self._sent.append((now, tokens))
+
+    def record(self, tokens: int) -> None:
+        """Count `tokens` as sent now."""
+        self._sent.append((self._clock(), tokens))
 
 
 def with_retry[T](

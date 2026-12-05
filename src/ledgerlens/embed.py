@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime
@@ -27,6 +28,13 @@ _LIMITER_NAME = "gemini"
 _ATTEMPTS = 6
 # English runs at about 4 characters per token; 3 leaves room for the tables in filings.
 _CHARS_PER_TOKEN = 3
+# Requests are filled only this far, so that one stays within the quota even if its text
+# is denser than estimated.
+_PACK_FRACTION = 0.75
+# A minute, plus slack: the server counts a request a little after it is sent.
+_TOKEN_WINDOW_S = 62
+# How a 429 names the tokens-per-minute quota, as opposed to the request quotas.
+_TOKEN_QUOTA = re.compile(r"tokens[ _]?per[ _]?minute|input_token", re.IGNORECASE)
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
@@ -76,7 +84,7 @@ class GeminiEmbedder:
             s.embed_batch,
             cache,
             limiter,
-            TokenPacer(s.embed_tokens_per_minute, 60),
+            TokenPacer(s.embed_tokens_per_minute, _TOKEN_WINDOW_S),
             api_key=s.gemini_api_key,
         )
 
@@ -101,27 +109,57 @@ class GeminiEmbedder:
             else:
                 vectors[text] = cached
         for batch in self._batches(missing):
-            for text, vector in zip(batch, self._request(batch, task), strict=True):
+            for text, vector in self._embed_batch(batch, task):
                 self.cache.set(_CACHE_NAMESPACE, self._key(task, text), vector)
                 vectors[text] = vector
         return [vectors[text] for text in texts]
 
     def _batches(self, texts: list[str]) -> Iterator[list[str]]:
-        """Split `texts` into requests within both the batch size and the token budget.
+        """Split `texts` into requests within both the batch size and the token limit.
 
-        A text that is over the budget on its own gets a request to itself.
+        The limit is `_PACK_FRACTION` of the per-minute budget. A text that is over it
+        on its own gets a request to itself.
         """
+        limit = self.pacer.max_tokens * _PACK_FRACTION
         batch: list[str] = []
         tokens = 0
         for text in texts:
             size = _estimate_tokens(text)
-            if batch and (len(batch) >= self.batch or tokens + size > self.pacer.max_tokens):
+            if batch and (len(batch) >= self.batch or tokens + size > limit):
                 yield batch
                 batch, tokens = [], 0
             batch.append(text)
             tokens += size
         if batch:
             yield batch
+
+    def _embed_batch(self, texts: list[str], task: str) -> Iterator[tuple[str, list[float]]]:
+        """Yield each text with its vector, as the requests for them succeed.
+
+        A batch that the token quota still refuses after the retries is sent in halves.
+        Raises `DailyQuotaExceeded` for any other lasting 429.
+        """
+        try:
+            vectors = self._request(texts, task)
+        except errors.APIError as e:
+            if e.code != 429:
+                raise
+            split = len(texts) > 1 and _is_token_quota(e)
+            # The message names the exhausted quota, which may not be a daily one.
+            logger.warning(
+                "Gemini still answers 429 after %d attempts%s: %s",
+                _ATTEMPTS,
+                f"; sending the {len(texts)} texts in two halves" if split else "",
+                self._redact(str(e.message)),
+            )
+            if not split:
+                raise DailyQuotaExceeded(_LIMITER_NAME) from e
+        else:
+            yield from zip(texts, vectors, strict=True)
+            return
+        half = len(texts) // 2
+        yield from self._embed_batch(texts[:half], task)
+        yield from self._embed_batch(texts[half:], task)
 
     def _key(self, task: str, text: str) -> dict[str, Any]:
         return {"model": self.model, "dim": self.dim, "task": task, "text": text}
@@ -130,30 +168,20 @@ class GeminiEmbedder:
         tokens = sum(map(_estimate_tokens, texts))
 
         def call() -> Any:
-            # Inside the retried call, so every attempt counts. The pacer comes last:
-            # it must record the time at which the tokens are really sent.
+            # Inside the retried call, so every attempt counts. Both limiters must
+            # record the time of sending, so wait for token room before either does.
+            self.pacer.wait(tokens)
             self.limiter.acquire()
-            self.pacer.acquire(tokens)
+            self.pacer.record(tokens)
             return self.client.models.embed_content(
                 model=self.model,
                 contents=texts,
                 config=types.EmbedContentConfig(task_type=task, output_dimensionality=self.dim),
             )
 
-        try:
-            response = with_retry(
-                call, attempts=_ATTEMPTS, is_retryable=_is_retryable, sleep=self._sleep
-            )
-        except errors.APIError as e:
-            if e.code == 429:
-                # The message names the exhausted quota, which may not be a daily one.
-                logger.warning(
-                    "Gemini still answers 429 after %d attempts: %s",
-                    _ATTEMPTS,
-                    self._redact(str(e.message)),
-                )
-                raise DailyQuotaExceeded(_LIMITER_NAME) from e
-            raise
+        response = with_retry(
+            call, attempts=_ATTEMPTS, is_retryable=_is_retryable, sleep=self._sleep
+        )
         embeddings = response.embeddings or []
         if len(embeddings) != len(texts):
             raise ValueError(f"Gemini returned {len(embeddings)} embeddings for {len(texts)} texts")
@@ -169,6 +197,10 @@ def _estimate_tokens(text: str) -> int:
 
 def _is_retryable(e: Exception) -> bool:
     return isinstance(e, errors.APIError) and (e.code == 429 or 500 <= e.code < 600)
+
+
+def _is_token_quota(e: errors.APIError) -> bool:
+    return _TOKEN_QUOTA.search(f"{e.message} {e.details}") is not None
 
 
 def _normalise(vector: list[float]) -> list[float]:
