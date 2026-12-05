@@ -1,0 +1,122 @@
+"""Rate limiting, daily quotas and retries for external API calls."""
+
+import json
+import os
+import time
+from collections import deque
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+
+class DailyQuotaExceeded(Exception):
+    """The daily call cap of the named limiter has been reached."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"daily quota exceeded for {name!r}")
+        self.name = name
+
+
+class RateLimiter:
+    """Sliding-window limiter with an optional daily cap.
+
+    Daily counts are kept in the JSON file at `state_path` as `{name: {date_iso: count}}`,
+    so they survive restarts. Without a `state_path` they last only as long as the object.
+    """
+
+    def __init__(
+        self,
+        max_calls: int,
+        period_s: float,
+        daily_cap: int | None = None,
+        state_path: Path | None = None,
+        name: str = "default",
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        today: Callable[[], date] = date.today,
+    ) -> None:
+        self.max_calls = max_calls
+        self.period_s = period_s
+        self.daily_cap = daily_cap
+        self.state_path = state_path
+        self.name = name
+        self._clock = clock
+        self._sleep = sleep
+        self._today = today
+        self._calls: deque[float] = deque()
+        self._memory_state: dict[str, dict[str, int]] = {}
+
+    def acquire(self) -> None:
+        """Wait until a call is allowed and record it.
+
+        Raises `DailyQuotaExceeded`, without sleeping, once the daily cap is reached.
+        """
+        self._check_daily_cap(self._load_state())
+        self._wait_for_window()
+        self._record_daily_call()
+        self._calls.append(self._clock())
+
+    def _wait_for_window(self) -> None:
+        while True:
+            now = self._clock()
+            while self._calls and self._calls[0] + self.period_s <= now:
+                self._calls.popleft()
+            if len(self._calls) < self.max_calls:
+                return
+            self._sleep(self._calls[0] + self.period_s - now)
+
+    def _check_daily_cap(self, state: dict[str, dict[str, int]]) -> None:
+        if self.daily_cap is None:
+            return
+        if state.get(self.name, {}).get(self._today().isoformat(), 0) >= self.daily_cap:
+            raise DailyQuotaExceeded(self.name)
+
+    def _record_daily_call(self) -> None:
+        # Re-read: another limiter may have used the quota or the file while we slept.
+        state = self._load_state()
+        self._check_daily_cap(state)
+        days = state.setdefault(self.name, {})
+        day = self._today().isoformat()
+        days[day] = days.get(day, 0) + 1
+        self._save_state(state)
+
+    def _load_state(self) -> dict[str, dict[str, int]]:
+        if self.state_path is None:
+            return self._memory_state
+        if not self.state_path.exists():
+            return {}
+        state: dict[str, dict[str, int]] = json.loads(self.state_path.read_text(encoding="utf-8"))
+        return state
+
+    def _save_state(self, state: dict[str, dict[str, int]]) -> None:
+        if self.state_path is None:
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        # Write then rename, so an interrupted run cannot leave a half-written file.
+        tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+
+def with_retry[T](
+    fn: Callable[[], T],
+    *,
+    attempts: int = 5,
+    base_delay: float = 2.0,
+    is_retryable: Callable[[Exception], bool],
+    sleep: Callable[[float], None] = time.sleep,
+) -> T:
+    """Call `fn`, retrying retryable errors with exponential backoff.
+
+    `DailyQuotaExceeded` is never retried.
+    """
+    for i in range(attempts - 1):
+        try:
+            return fn()
+        except DailyQuotaExceeded:
+            raise
+        except Exception as e:
+            if not is_retryable(e):
+                raise
+            sleep(base_delay * 2**i)
+    return fn()
