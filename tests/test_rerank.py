@@ -107,6 +107,17 @@ def test_cohere_cache_depends_on_query_and_ids(tmp_path):
     assert fc.calls == 3
 
 
+def test_cohere_cache_depends_on_texts(tmp_path):
+    """Chunk ids come from positions, so re-chunking can change the text under an id."""
+    fc = FakeCohere()
+    rr = make_cohere(fc, tmp_path)
+    rr.rerank("q", HITS, 3)
+    changed = [make_hit(0, "x" * 9), *HITS[1:]]
+    assert ids(changed) == ids(HITS)
+    assert ids(rr.rerank("q", changed, 1)) == ["c0"]
+    assert fc.calls == 2
+
+
 def test_cohere_empty_hits_call_nothing(tmp_path):
     fc = FakeCohere()
     limiter = RateLimiter(1000, 60, daily_cap=0)
@@ -129,7 +140,7 @@ def test_cohere_persistent_429_is_quota_exceeded(tmp_path):
     fc.script = [too_many() for _ in range(20)]
     with pytest.raises(RerankQuotaExceeded):
         make_cohere(fc, tmp_path).rerank("q", HITS, 3)
-    assert fc.calls > 1
+    assert fc.calls == 6
 
 
 def test_cohere_daily_limit_is_quota_exceeded(tmp_path):

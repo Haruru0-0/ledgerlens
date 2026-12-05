@@ -71,10 +71,17 @@ class CohereReranker:
         """
         if not hits:
             return []
-        key = {"model": self.model, "query": query, "ids": [hit.chunk.id for hit in hits]}
+        texts = [hit.chunk.text for hit in hits]
+        # Chunk ids come from positions, so the text under an id can change.
+        key = {
+            "model": self.model,
+            "query": query,
+            "ids": [hit.chunk.id for hit in hits],
+            "texts": texts,
+        }
         scores: list[float] | None = self.cache.get(_CACHE_NAMESPACE, key)
         if scores is None:
-            scores = self._request(query, [hit.chunk.text for hit in hits])
+            scores = self._request(query, texts)
             self.cache.set(_CACHE_NAMESPACE, key, scores)
         return _best(hits, scores, top_k)
 
