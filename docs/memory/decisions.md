@@ -21,3 +21,9 @@
 - Task 8: compose binds Qdrant to 127.0.0.1 only, and the default `qdrant_url` is `http://127.0.0.1:6333`, because with `localhost` each request waited about 2s on this machine. Empty filter lists mean no filter.
 
 Risks that follow from these: [[gotchas]].
+
+## Plan 2 (2026-12-05, owner)
+- J&J: keep "latest filing wins", note figures that are not comparable, keep J&J growth from FY2020 out of scored number questions.
+- The assistant drafts all ~100 test questions; the owner checks each one.
+- If Cohere's cap is reached in an evaluation, that setup stops; no reranker switch inside a run.
+- Retrieval baseline: dense, hybrid, hybrid + Cohere, hybrid + local reranker.

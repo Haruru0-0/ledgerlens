@@ -41,3 +41,6 @@ See [[decisions]].
 - Since 2694b50 BM25 and the local reranker store their models in the model folder (`data/models` by default); BM25's few files are fetched there on next use. Two unit tests still use fastembed's own cache for BM25.
 - `EMBED_PER_DAY` counts requests, while Gemini's free cap counts texts (documented, not changed).
 - Number settings of 0 or less now fail at startup.
+
+## Found while planning Plan 2 (2026-12-05)
+- J&J `rd_expense` is wrong in DuckDB (0 for FY2021-2022, small amounts for FY2023-2024) until Plan 2 Task 4 changes its XBRL tag. J&J FY2020 R&D is also on the old basis, like revenue.
