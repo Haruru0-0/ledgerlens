@@ -1,6 +1,6 @@
 # Features built
 
-On `main` as of 2026-12-05 (merged from `phase1-data-retrieval` at 2694b50; not pushed, no remote).
+On `main` as of 2026-12-05 (merged from `phase1-data-retrieval` at 2694b50). Pushed on 2026-12-07 to the public GitHub repo `Haruru0-0/ledgerlens`.
 
 Task 11 (real data run) is done (2026-12-05): 50 filings downloaded and embedded, 747 sections, 14,875 chunks in Qdrant collection `chunks_fixed500t_bge-base-en-v1.5` (about 125 MB), 400 financial rows in DuckDB (45 NULL). Five searches with Cohere reranking were on topic; the local reranker has not been run. README written (c978027). The local embedder (b4d08bd) is reviewed. Fixes from the run: download fallback (eb06d77), JPM/XOM section labels (8448864), token-per-minute pacing (d77d9d2, 6a77c06). The final whole-branch review found no critical or important issues; a fix commit for minor ones (2694b50: model folders, `.env.example`, number validation, `uv sync --locked`) is reviewed and approved.
 
