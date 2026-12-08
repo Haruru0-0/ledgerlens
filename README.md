@@ -5,8 +5,8 @@ covers ten large US companies (AAPL, MSFT, GOOGL, AMZN, NVDA, TSLA, JPM, JNJ, XO
 years 2020-2024, in plain Python, on free tiers.
 
 Built so far: the data pipeline and retrieval (download, section splitting, financial figures,
-chunking, hybrid search and reranking). The agent, the evaluation suite and the app are not built
-yet. Design: [`docs/specs/2026-12-05-ledgerlens-design.md`](docs/specs/2026-12-05-ledgerlens-design.md).
+chunking, hybrid search and reranking), a 100-question test set and a retrieval baseline. The agent,
+the answer-quality evaluation and the app are not built yet. Design: [`docs/specs/2026-12-05-ledgerlens-design.md`](docs/specs/2026-12-05-ledgerlens-design.md).
 
 ## How it works
 
@@ -37,6 +37,8 @@ uv run ledgerlens download       # fetch the 10-K filings
 uv run ledgerlens load-numbers   # load XBRL figures into DuckDB
 uv run ledgerlens ingest         # chunk, embed and store; safe to run again
 uv run ledgerlens search "supply chain risks" --ticker AAPL --year 2023
+uv run ledgerlens questions check    # check test questions against the filings and DuckDB
+uv run ledgerlens eval-retrieval     # measure retrieval for four setups
 ```
 
 `search` also takes `--item`, `-k`, `--mode hybrid|dense` and `--rerank none|cohere|local|auto`.
@@ -65,6 +67,48 @@ NULL, never zero.
 
 Known limit: NVIDIA's financial statements are filed under Item 15, so its filings have no separate
 Item 8 section.
+
+## Retrieval baseline
+
+Measured on 8 December 2026 with `uv run ledgerlens eval-retrieval` over the 40 `text` questions in
+[`eval/questions.jsonl`](eval/questions.jsonl) (100 questions in all, every one reviewed by the
+owner). Each question names one company and fiscal year, and search is filtered to that filing.
+A retrieved chunk counts as a hit when it overlaps a gold quote by at least 40 characters.
+
+| Setup | recall@5 | recall@10 | MRR |
+| --- | ---: | ---: | ---: |
+| dense (bge-base, cosine) | 0.600 | 0.725 | 0.495 |
+| hybrid (dense + BM25, RRF) | 0.850 | 0.850 | 0.681 |
+| hybrid + Cohere `rerank-v3.5` | 0.850 | **0.900** | **0.857** |
+| hybrid + local `bge-reranker-base` | 0.775 | 0.825 | 0.686 |
+
+Each reranked setup reranks the top 30 hybrid candidates. Result files are in
+[`eval/results/`](eval/results/); a second run gave identical results and made no new Cohere calls.
+
+- Adding BM25 to dense search is the biggest gain (recall@10 +0.125, MRR +0.19).
+- Cohere moves right passages up (MRR 0.681 to 0.857) and finds two more within the top 10.
+- The local reranker does not beat plain hybrid: it drops three questions hybrid found and
+  barely changes MRR. With no Cohere key, plain hybrid is the better choice.
+- The target recall@10 of 0.8 is met by hybrid (0.850) and both reranked setups.
+
+Four questions are missed by every setup. Reading what was retrieved instead:
+
+- **text-005** (Amazon's busiest quarter, 2021): the filing says "seasonality ... fourth quarter",
+  the question says "busiest". Exhibit lists and sales tables fill the top results.
+- **text-025** (NVIDIA headcount, fiscal 2021): "countries" pulls in revenue-by-country tables and
+  tax notes; the one-line headcount sentence ranks below them.
+- **text-029** (Tesla's business lines, 2022): the filing says "two reportable segments"; with no
+  shared word, BM25 cannot help and dense search prefers legal and accounting notes.
+- **text-040** (ExxonMobil's 2020 write-down): the gold passage says "impairment", not
+  "write down"; generic upstream text wins.
+
+One more, **text-002** (Apple's supplier regions, 2021), is missed by plain hybrid, which returns
+neighbouring risk-factor paragraphs about single-source suppliers; Cohere ranks the right one.
+The common cause is vocabulary: the test questions were written not to reuse the filing's words.
+Query rewriting in the agent (Plan 3) is the planned answer.
+
+While building the baseline, hybrid search turned out not to be repeatable: Qdrant's own fusion put
+tied results in a different order on each run. Fusion now runs in Python with a fixed tie rule.
 
 ## Free tiers
 
