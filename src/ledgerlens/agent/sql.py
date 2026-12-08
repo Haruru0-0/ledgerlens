@@ -23,6 +23,7 @@ from duckdb.sqltypes import DuckDBPyType
 MAX_CELL_CHARS = 500  # longer text cells are cut and end with "…"
 MAX_RESULT_CHARS = 20_000  # rows stop before the result's JSON passes this
 MAX_COLUMNS = 100
+MAX_COLUMN_NAME_CHARS = 100  # longer column names are cut and end with "…"
 
 # Column types returned as they are; every other type (text, lists, structs, blobs...)
 # is cast to text and cut to MAX_CELL_CHARS + 1 characters inside DuckDB.
@@ -130,11 +131,15 @@ def run_select(db_path: Path, sql: str, *, row_limit: int, timeout_s: float) -> 
         try:
             # The relation API wraps the query without pasting its text into new SQL.
             relation = con.sql(sql)
-            columns = list(relation.columns)
-            if len(columns) > MAX_COLUMNS:
+            names = list(relation.columns)
+            if len(names) > MAX_COLUMNS:
                 raise SqlError(
-                    f"the query returns {len(columns)} columns; select at most {MAX_COLUMNS}"
+                    f"the query returns {len(names)} columns; select at most {MAX_COLUMNS}"
                 )
+            columns = [_cut(_scrub(name, db_path), MAX_COLUMN_NAME_CHARS) for name in names]
+            size = len(json.dumps({"columns": columns, "rows": []}))
+            if size > MAX_RESULT_CHARS:
+                raise SqlError("the column names are too long; use shorter aliases")
             capped = relation.project(
                 ", ".join(_capped(i + 1, t) for i, t in enumerate(relation.types))
             )
@@ -151,15 +156,16 @@ def run_select(db_path: Path, sql: str, *, row_limit: int, timeout_s: float) -> 
     finally:
         con.close()
 
-    truncated = len(fetched) > row_limit
+    truncated = len(fetched) > row_limit or any(len(c) > MAX_COLUMN_NAME_CHARS for c in columns)
     rows: list[list[Any]] = []
-    size = len(json.dumps({"columns": columns, "rows": []}))
     for raw in fetched[:row_limit]:
         row = []
         for value in raw:
-            if isinstance(value, str) and len(value) > MAX_CELL_CHARS:
-                value = value[:MAX_CELL_CHARS] + "…"
-                truncated = True
+            if isinstance(value, str):
+                # e.g. duckdb_databases() would show the database's full path
+                cut = _cut(_scrub(value, db_path), MAX_CELL_CHARS)
+                truncated = truncated or len(cut) > MAX_CELL_CHARS
+                value = cut
             row.append(_cell(value))
         row_size = len(json.dumps(row)) + (1 if rows else 0)  # plus a comma
         if size + row_size > MAX_RESULT_CHARS:
@@ -245,6 +251,11 @@ def _capped(position: int, column_type: DuckDBPyType) -> str:
     return f"left(CAST(#{position} AS VARCHAR), {MAX_CELL_CHARS + 1})"
 
 
+def _cut(text: str, limit: int) -> str:
+    """Return `text`, or its first `limit` characters and "…" if it is longer."""
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def _scrub(message: str, db_path: Path) -> str:
     """Replace local folder paths in `message`: the database becomes its file name."""
     replacements = [(db_path.resolve(), db_path.name), (db_path, db_path.name)]
@@ -254,7 +265,8 @@ def _scrub(message: str, db_path: Path) -> str:
             continue
         # Windows paths: any case, either slash.
         parts = re.split(r"[\\/]+", str(path))
-        pattern = r"[\\/]+".join(re.escape(part) for part in parts)
+        # Not followed by more of a name: home `C:\Users\bob` must not match `C:\Users\bobby`.
+        pattern = r"[\\/]+".join(re.escape(part) for part in parts) + r"(?![\w-])"
         literal = short.replace("\\", "\\\\")  # a plain replacement, not a template
         message = re.sub(pattern, literal, message, flags=re.IGNORECASE)
     return message

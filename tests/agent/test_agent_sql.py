@@ -8,6 +8,7 @@ import pytest
 
 from ledgerlens.agent.sql import (
     MAX_CELL_CHARS,
+    MAX_COLUMN_NAME_CHARS,
     MAX_COLUMNS,
     MAX_RESULT_CHARS,
     SqlError,
@@ -276,3 +277,53 @@ def test_scrub_matches_any_slash_and_case(facts_db: Path) -> None:
     home = Path.home().as_posix()
     scrubbed = _scrub(f"cannot open {db} or {home}/x", facts_db)
     assert scrubbed == f"cannot open {facts_db.name} or ~/x"
+
+
+def test_long_column_name_is_cut(facts_db: Path) -> None:
+    alias = "y" * 100_000
+    result = run_select(facts_db, f'SELECT 1 AS "{alias}"', row_limit=50, timeout_s=5)
+    assert result.columns == ["y" * MAX_COLUMN_NAME_CHARS + "…"]
+    assert result.rows == [[1]]
+    assert result.truncated is True
+    assert _json_size(result.columns, result.rows) <= MAX_RESULT_CHARS
+
+
+def test_many_long_column_names_stay_in_budget(facts_db: Path) -> None:
+    columns = ", ".join(f'{i} AS "{i:03d}{"z" * 900}"' for i in range(MAX_COLUMNS))
+    result = run_select(facts_db, f"SELECT {columns}", row_limit=50, timeout_s=5)
+    assert len(result.columns) == MAX_COLUMNS
+    assert all(len(name) == MAX_COLUMN_NAME_CHARS + 1 for name in result.columns)
+    assert _json_size(result.columns, result.rows) <= MAX_RESULT_CHARS
+
+
+def test_header_over_budget_is_an_error(facts_db: Path) -> None:
+    # Each "é" is 6 characters of JSON, so 100 cut names are about 60,000 characters.
+    columns = ", ".join(f'{i} AS "{i:03d}{"é" * 900}"' for i in range(MAX_COLUMNS))
+    with pytest.raises(SqlError, match="column names"):
+        run_select(facts_db, f"SELECT {columns}", row_limit=50, timeout_s=5)
+
+
+def test_cells_hide_the_database_path(facts_db: Path) -> None:
+    result = run_select(
+        facts_db,
+        "SELECT path FROM duckdb_databases() WHERE database_name = current_database()",
+        row_limit=50,
+        timeout_s=5,
+    )
+    assert result.rows == [[facts_db.name]]
+    settings = run_select(
+        facts_db,
+        "SELECT value FROM duckdb_settings() WHERE name = 'allowed_paths'",
+        row_limit=50,
+        timeout_s=5,
+    )
+    text = json.dumps(settings.rows)
+    assert str(facts_db.parent) not in text and str(Path.home()) not in text
+    assert facts_db.parent.as_posix() not in text and Path.home().as_posix() not in text
+
+
+def test_scrub_does_not_cut_into_a_longer_folder_name(facts_db: Path) -> None:
+    from ledgerlens.agent.sql import _scrub
+
+    other = f"{Path.home()}x"
+    assert _scrub(f"see {other}", facts_db) == f"see {other}"
