@@ -13,7 +13,7 @@ import pytest
 from fastembed.common.utils import define_cache_dir
 from google.genai import errors, types
 
-from ledgerlens import embed
+from ledgerlens import embed, ratelimit
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
 from ledgerlens.embed import (
@@ -482,7 +482,7 @@ def test_from_settings_uses_settings_and_persists_quota(
         return fc
 
     monkeypatch.setattr(embed.genai, "Client", client)
-    monkeypatch.setattr(embed, "_pacific_today", lambda: date(2000, 1, 1))
+    monkeypatch.setattr(embed, "pacific_today", lambda: date(2000, 1, 1))
     settings = Settings(
         gemini_api_key="placeholder",
         data_dir=tmp_path / "data",
@@ -515,7 +515,7 @@ def test_from_settings_uses_settings_and_persists_quota(
     ],
 )
 def test_quota_day_follows_pacific_time(utc: datetime, expected: date) -> None:
-    assert embed._pacific_today(utc) == expected
+    assert ratelimit.pacific_today(utc) == expected
 
 
 def test_bm25_is_loaded_from_the_model_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

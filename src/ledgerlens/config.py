@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 import yaml
-from pydantic import PositiveInt, model_validator
+from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +58,18 @@ class Settings(BaseSettings):
     collection: str = ""  # if not set, named after the embedding provider
     reranker: Literal["none", "cohere", "local", "auto"] = "auto"
     local_reranker_model: str = "BAAI/bge-reranker-base"
+    # The agent's language model (Gemini). The limits are guesses at the free tier's;
+    # confirm them in Google AI Studio. The daily cap counts every attempt, per Pacific day.
+    agent_model: str = "gemini-3.5-flash-lite"
+    agent_per_minute: PositiveInt = 10
+    agent_per_day: PositiveInt = 250
+    agent_max_output_tokens: PositiveInt = 2048
+    agent_max_steps: PositiveInt = 8  # model calls per question before it must answer
+    agent_max_rewrites: NonNegativeInt = 2  # query rewrites after weak search results
+    agent_search_k: PositiveInt = 6  # chunks a search returns to the agent
+    agent_search_candidates: PositiveInt = 30  # chunks fetched before reranking
+    sql_row_limit: PositiveInt = 50
+    sql_timeout_s: PositiveFloat = 5.0
 
     @model_validator(mode="after")
     def _resolve_collection(self) -> "Settings":
