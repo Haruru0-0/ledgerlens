@@ -129,6 +129,12 @@ def test_search_with_no_hits(facts_db):
     assert content == {"results": [], "note": "No passages matched these filters."}
 
 
+def test_search_lists_a_repeated_chunk_once(facts_db):
+    box = toolbox(facts_db, FakeRetriever([make_hit(0), make_hit(0), make_hit(1)]))
+    content = box.run(call("search_reports", query="revenue")).content
+    assert [r["id"] for r in content["results"]] == ["S1", "S2"]
+
+
 def test_search_same_chunk_twice_keeps_its_id(facts_db):
     box = toolbox(facts_db)
     box.run(call("search_reports", query="a"))
@@ -201,9 +207,41 @@ def test_list_metrics_returns_the_catalog(facts_db):
     assert [m["metric"] for m in content["metrics"]] == ["revenue", "rnd_expense"]
 
 
-def test_list_metrics_accepts_null_args_object(facts_db):
+def test_list_metrics_with_empty_args(facts_db):
+    # `ToolCall.args` is always a dict, so "no arguments" reaches the toolbox as {}.
     box = toolbox(facts_db)
     assert "metrics" in box.run(ToolCall(id="x", name="list_metrics", args={})).content
+
+
+def test_list_metrics_rejects_a_null_argument(facts_db):
+    content = toolbox(facts_db).run(call("list_metrics", metric=None)).content
+    assert "unexpected argument 'metric'" in content["error"]
+
+
+def test_sql_metadata_nulls_stay_null(facts_db):
+    box = toolbox(facts_db)
+    sql = "SELECT * FROM facts WHERE ticker = 'AAPL' AND fiscal_year = 2020 AND metric = 'revenue'"
+    content = box.run(call("query_financials", sql=sql)).content
+    row = dict(zip(content["columns"], content["rows"][0], strict=True))
+    assert row["value"] == 274_515_000_000.0 and row["note"] is None
+
+
+@pytest.mark.parametrize(
+    "select", ["value AS rev", "sum(value)", "value AS NOTE_ON_VALUE", "VALUE"]
+)
+def test_sql_null_figures_say_not_reported_under_any_name(facts_db, select):
+    sql = (
+        f"SELECT {select} FROM facts WHERE ticker = 'AAPL' AND fiscal_year = 2021 "
+        "AND metric = 'rnd_expense'"
+    )
+    content = toolbox(facts_db).run(call("query_financials", sql=sql)).content
+    assert content["rows"] == [["not reported"]]
+
+
+def test_sql_metadata_columns_match_case_insensitively(facts_db):
+    sql = "SELECT NULL AS Note, NULL AS XBRL_TAG, NULL AS value"
+    content = toolbox(facts_db).run(call("query_financials", sql=sql)).content
+    assert content["rows"] == [[None, None, "not reported"]]
 
 
 def test_calculate(facts_db):
