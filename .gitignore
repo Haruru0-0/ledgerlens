@@ -24,3 +24,6 @@ dist/
 # project memory
 graphify-out
 .claude/.memory-state
+
+# owner review sheet (written by `ledgerlens questions review`)
+eval/review.md

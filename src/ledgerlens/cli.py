@@ -18,6 +18,7 @@ from ledgerlens.cache import DiskCache
 from ledgerlens.chunking import chunk_section
 from ledgerlens.config import Company, Settings, get_settings, load_companies, load_metric_map
 from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
+from ledgerlens.evaluation.cli import questions_app
 from ledgerlens.ingest import IngestState, ingest_filings
 from ledgerlens.models import FilingRecord, Filters, SearchHit
 from ledgerlens.numbers.facts import (
@@ -35,6 +36,7 @@ from ledgerlens.store import CollectionMismatch, QdrantStore
 _SNIPPET_CHARS = 300
 
 app = typer.Typer(help="Agentic RAG over SEC 10-K filings.", no_args_is_help=True)
+app.add_typer(questions_app, name="questions")
 
 
 @app.callback()
