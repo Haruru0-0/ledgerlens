@@ -118,54 +118,81 @@ class Number:
     decimals: int  # digits after the decimal point, as written
 
 
-# A number not glued to a word or to another number: "Q4", "S1", "FY2023" and
-# "1.2.3" give nothing. Thousands need full groups of three ("1,234", not "1,23").
+# A number not glued to a word or to another number: "Q4", "S1", "FY2023", "1.2.3"
+# and the "23" of "1,23" give nothing. Thousands need full groups of three.
 _NUMBER = re.compile(
-    r"(?<![\w.])(?P<int>[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.(?P<frac>[0-9]+))?(?![0-9]|[.,][0-9])"
+    r"(?<![\w.])(?<![0-9],)(?P<int>[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.(?P<frac>[0-9]+))?"
+    r"(?![0-9]|[.,][0-9])"
 )
-_LABEL_BEFORE = re.compile(r"(?<!\w)(?:item|fy)\s{0,3}$", re.IGNORECASE)  # "Item 7", "FY 2023"
-_FORM_AFTER = re.compile(r"[-\u2010\u2011\u2013][KQ]\b", re.IGNORECASE)  # "10-K", "10-Q"
+_ITEM_BEFORE = re.compile(r"(?<!\w)(?:items?|fy)\s{0,3}$", re.IGNORECASE)  # "Item 7", "FY 2023"
+# "10-K", "10-Q", "10-K405", "10-KT", "10-Q/A"; not "12-Quarter".
+_FORM_AFTER = re.compile(r"[-\u2010\u2011\u2013](?:[KQ](?![a-z])|[kq]\b)")
 _ORDINAL_AFTER = re.compile(r"(?:st|nd|rd|th)\b", re.IGNORECASE)  # "21st", "4th"
 _DOLLAR_BEFORE = re.compile(r"\$[\s(]{0,3}$")  # "$394.3", "$(1,234)", "$ 5"
 _PERCENT_AFTER = re.compile(r"\s?%")
+# Only skipped in claims: label numbers ("Note 12", "ASC 606", "S&P 500") and the day
+# of a date ("September 30, 2023", "Sept. 30", "30 September 2023"). A label covers a
+# short list or range after it too: "Notes 13 and 14", "pages 46-47".
+_LABEL_BEFORE = re.compile(
+    r"(?<!\w)(?:notes?|pages?|asc|sections?|rules?|schedules?|parts?|s&p)\s{0,3}"
+    r"(?:[0-9]+[a-z]?(?:\s{0,3}(?:,|and|or|to|through)\s{1,3}|\s{0,3}[-/\u2010\u2011\u2013]\s{0,3}))*$",
+    re.IGNORECASE,
+)
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_MONTH_BEFORE = re.compile(rf"(?<!\w){_MONTH}\.?\s{{1,3}}$", re.IGNORECASE)
+_MONTH_YEAR_AFTER = re.compile(
+    rf"\s{{1,3}}{_MONTH}\.?,?\s{{1,3}}(?:19|20)[0-9]{{2}}\b", re.IGNORECASE
+)
 
 
-def _extract(text: str, *, skip_small_and_years: bool) -> list[Number]:
+def _extract(text: str, *, claim: bool) -> list[Number]:
     numbers: list[Number] = []
     for m in _NUMBER.finditer(text):
         start, end = m.span()
-        if _LABEL_BEFORE.search(text, max(0, start - 10), start):
+        if _ITEM_BEFORE.search(text, max(0, start - 10), start):
             continue
         if _FORM_AFTER.match(text, end) or _ORDINAL_AFTER.match(text, end):
             continue
         int_part, frac = m.group("int"), m.group("frac")
         value = float(int_part.replace(",", "") + (f".{frac}" if frac else ""))
-        if skip_small_and_years and frac is None and "," not in int_part:
-            # An amount ("$5", "5%", "$2000") is kept; a bare small count or year is not.
-            is_amount = bool(
-                _DOLLAR_BEFORE.search(text, max(0, start - 5), start)
-                or _PERCENT_AFTER.match(text, end)
-            )
-            if not is_amount and (value < 10 or 1900 <= value <= 2100):
+        if claim:
+            if _LABEL_BEFORE.search(text, max(0, start - 40), start):
                 continue
+            if frac is None and "," not in int_part:
+                # An amount ("$5", "5%", "$2000") is kept; a bare count, year or day is not.
+                is_amount = bool(
+                    _DOLLAR_BEFORE.search(text, max(0, start - 5), start)
+                    or _PERCENT_AFTER.match(text, end)
+                )
+                is_day = 1 <= value <= 31 and bool(
+                    _MONTH_BEFORE.search(text, max(0, start - 16), start)
+                    or _MONTH_YEAR_AFTER.match(text, end)
+                )
+                if not is_amount and (value < 10 or 1900 <= value <= 2100 or is_day):
+                    continue
         numbers.append(Number(value, len(frac) if frac else 0))
     return numbers
 
 
 def extract_numbers(text: str) -> list[Number]:
-    """The numbers written in `text`, absolute, with their decimals as written.
+    """The numbers a claim states, absolute, with their decimals as written.
 
     Skips years (1900-2100 with no comma or decimals), labels ("Item 7", "FY2023",
-    "10-K", "Q4", source ids like "S1"), ordinals ("21st") and bare integers below 10.
-    A year-like or small integer with a `$` before it or a `%` after it is kept.
+    "10-K", "Q4", "Note 12", "ASC 606", "Section 404", "S&P 500", source ids like
+    "S1"), the day of a date ("September 30, 2023"), ordinals ("21st") and bare
+    integers below 10. A year-like or small integer with a `$` before it or a `%`
+    after it is kept.
     """
-    return _extract(text, skip_small_and_years=True)
+    return _extract(text, claim=True)
 
 
 def source_numbers(source: ChunkSource | SqlSource | CalcSource) -> list[float]:
     """Every number a source holds, as plain absolute floats."""
     if isinstance(source, ChunkSource):
-        return [n.value for n in _extract(source.text, skip_small_and_years=False)]
+        return [n.value for n in _extract(source.text, claim=False)]
     if isinstance(source, SqlSource):
         cells = [cell for row in source.rows for cell in row]
     else:
@@ -183,24 +210,24 @@ def source_numbers(source: ChunkSource | SqlSource | CalcSource) -> list[float]:
 # --- guard ----------------------------------------------------------------------------
 
 _INSTRUCTIONS = re.compile(
-    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions"
-    r"|disregard\s.{0,20}instructions"
-    r"|you\s+are\s+now"
-    r"|system\s+prompt"
-    r"|call\s+the\s+\w+\s+tool"
-    r"|submit_answer",
-    re.IGNORECASE | re.DOTALL,
+    r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b"
+    r"|\bdisregard\s+(?:(?:all|any|the|your)\s+)?(?:previous|prior|above|earlier)\s+instructions\b"
+    r"|(?<!\bif\s)\byou\s+are\s+now\b(?!\s+(?:or|and)\b)"
+    r"|\bsystem\s+prompt\b"
+    r"|\bcall\s+the\s+\w+\s+tool\b"
+    r"|\bsubmit_answer\b",
+    re.IGNORECASE,
 )
-
-# Characters a model may read past: whitespace, soft hyphen, zero-width marks.
-_GAP = r"[\s\u00ad\u200b-\u200f\u2060\ufeff]*"
-# "<document" or "</document" in any case, with gaps, or with a full-width "<" or "/".
-_TAG_START = re.compile(rf"[<\uff1c\ufe64](?={_GAP}[/\uff0f]?{_GAP}document)", re.IGNORECASE)
+# Invisible format characters that could split a phrase to hide it from the check.
+_INVISIBLE = re.compile(r"[\u00ad\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
+# Every "<" (and its full-width and small forms) in filing text is escaped, so the
+# text can never open or close a tag, however the tag is spelled.
+_ANGLE = re.compile(r"[<\uff1c\ufe64]")
 
 
 def looks_like_instructions(text: str) -> bool:
     """Whether filing text reads like orders to the model (a prompt-injection sign)."""
-    return _INSTRUCTIONS.search(text) is not None
+    return _INSTRUCTIONS.search(_INVISIBLE.sub("", text)) is not None
 
 
 def document_block(source: ChunkSource) -> str:
@@ -214,5 +241,5 @@ def document_block(source: ChunkSource) -> str:
         f'ticker="{attr(source.ticker)}" fiscal_year="{attr(source.fiscal_year)}" '
         f'item="{attr(source.item)}">'
     )
-    body = _TAG_START.sub("&lt;", source.text)
+    body = _ANGLE.sub("&lt;", source.text)
     return f"{header}\n{body}\n</document>"
