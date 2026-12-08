@@ -50,3 +50,5 @@ See [[decisions]].
 - ragprobe's fuzzy quote match takes up to about 4 s on the largest sections (JPM Item 8, 610k characters). Exact matches take about 10 ms.
 - One known pytest warning: qdrant-client's in-memory mode says payload indexes have no effect (`tests/test_store_schema.py`).
 - `questions_digest` covers ids, question text and evidence only, not answers, expected values or SQL.
+- "Net income" in `facts` is the figure attributable to the company; Walmart, Tesla and ExxonMobil also report a larger consolidated figure, so questions must say "attributable to".
+- Amazon reports no R&D line ("Technology and infrastructure" is not R&D); JPMorgan reports "cash and due from banks". Cross-company questions name these exclusions.
