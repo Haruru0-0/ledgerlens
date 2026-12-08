@@ -83,6 +83,14 @@ class IngestState:
                 (accession, collection, n_chunks, datetime.now(UTC).isoformat()),
             )
 
+    def forget(self, accession: str, collection: str) -> None:
+        """Forget that the filing was ingested into `collection`, so it is done again."""
+        with self._connect() as db:
+            db.execute(
+                "DELETE FROM done WHERE accession = ? AND collection = ?",
+                (accession, collection),
+            )
+
 
 @dataclass
 class IngestReport:
@@ -101,6 +109,7 @@ def ingest_filings(
     state: IngestState,
     collection: str,
     chunker: Callable[[Section], list[Chunk]] = chunk_section,
+    force: bool = False,
 ) -> IngestReport:
     """Write the chunks of each filing not yet ingested into `collection` to `store`.
 
@@ -109,7 +118,14 @@ def ingest_filings(
     and left for the next run. Running out of quota ends the run; a store that
     cannot be reached raises `ResponseHandlingException`, and an embedding model that
     cannot be loaded raises `ModelUnavailable`.
+
+    With `force`, every filing in `records` is ingested again: all of them are forgotten
+    before the first one is processed, so a forced run that stops halfway is finished by
+    a plain run.
     """
+    if force:
+        for record in records:
+            state.forget(record.accession, collection)
     report = IngestReport()
     for record in records:
         name = f"{record.ticker} FY{record.fiscal_year} ({record.accession})"

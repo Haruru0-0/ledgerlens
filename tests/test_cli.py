@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from ledgerlens import cli
 from ledgerlens.config import Settings, get_settings
 from ledgerlens.embed import ModelUnavailable
+from ledgerlens.ingest import IngestReport
 from ledgerlens.models import Chunk, FilingRecord, Filters, SearchHit
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.rerank import RerankQuotaExceeded
@@ -307,6 +308,28 @@ def test_ingest_prints_the_report(
     assert services[0].log == ["ensure", "delete", "upsert"]
     assert FakeEmbedder.sparse_dirs == [Path("data") / "models"] * 2
     assert Path("data/state.db").exists()
+
+
+@pytest.mark.parametrize(("args", "force"), [([], False), (["--force"], True)])
+def test_ingest_passes_force_on(
+    monkeypatch: pytest.MonkeyPatch,
+    services: list[FakeQdrantStore],
+    args: list[str],
+    force: bool,
+) -> None:
+    set_env(monkeypatch, GEMINI_API_KEY="test-key")
+    write_manifest(("AAPL", "320193", 2023))
+    seen: list[bool] = []
+
+    def fake_ingest(*args: Any, force: bool = False, **kwargs: Any) -> IngestReport:
+        seen.append(force)
+        return IngestReport(ingested=1)
+
+    monkeypatch.setattr(cli, "ingest_filings", fake_ingest)
+    result = runner.invoke(cli.app, ["ingest", *args])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [force]
 
 
 def test_ingest_stopped_by_quota_exits_0(

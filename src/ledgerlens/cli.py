@@ -95,6 +95,9 @@ def load_numbers() -> None:
 @app.command()
 def ingest(
     collection: Annotated[str | None, typer.Option(help="Qdrant collection to fill.")] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Ingest again the filings already ingested.")
+    ] = False,
 ) -> None:
     """Chunk, embed and store the downloaded filings. Safe to run again."""
     s = _settings(collection)
@@ -109,7 +112,7 @@ def ingest(
         with _qdrant_errors(s):
             store.ensure_collection()
             report = ingest_filings(
-                records, s.data_dir, store, dense, sparse, state, s.collection, chunker
+                records, s.data_dir, store, dense, sparse, state, s.collection, chunker, force=force
             )
     except ModelUnavailable as e:
         _fail(str(e), 1)

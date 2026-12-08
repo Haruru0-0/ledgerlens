@@ -112,9 +112,9 @@ def env_two_filings(tmp_path: Path) -> Env:
     return make_env(tmp_path, [make_record(tmp_path, 2023), make_record(tmp_path, 2024)])
 
 
-def run(env: Env, data_dir: Path, collection: str = "c"):  # type: ignore[no-untyped-def]
+def run(env: Env, data_dir: Path, collection: str = "c", force: bool = False):  # type: ignore[no-untyped-def]
     return ingest_filings(
-        env.records, data_dir, env.store, env.dense, env.sparse, env.state, collection
+        env.records, data_dir, env.store, env.dense, env.sparse, env.state, collection, force=force
     )
 
 
@@ -288,3 +288,40 @@ def test_filing_without_chunks_is_not_marked_done(
     assert not env.state.is_done(record.accession, "c")
     assert env.dense.calls == [] and env.store.deleted == []
     assert "no chunks" in caplog.text and record.accession in caplog.text
+
+
+def test_force_reingests_done_filings(tmp_path: Path, env_two_filings: Env) -> None:
+    env = env_two_filings
+    first = run(env, tmp_path)
+
+    forced = run(env, tmp_path, force=True)
+
+    assert forced.ingested == 2 and forced.skipped == 0
+    assert env.store.count() == first.chunks  # no duplicates
+
+
+def test_interrupted_force_run_is_finished_by_a_plain_run(
+    tmp_path: Path, env_two_filings: Env
+) -> None:
+    env = env_two_filings
+    run(env, tmp_path)
+    env.dense.raise_quota_after_calls = len(env.dense.calls) + 1  # fails on the second filing
+    forced = run(env, tmp_path, force=True)
+    assert forced.ingested == 1 and forced.stopped_reason
+
+    env.dense.raise_quota_after_calls = None
+    plain = run(env, tmp_path)
+
+    assert plain.ingested == 1 and plain.skipped == 1
+
+
+def test_forget_is_per_collection(tmp_path: Path) -> None:
+    state = IngestState(tmp_path / "state.db")
+    state.mark_done("x", "a", 3)
+    state.mark_done("x", "b", 3)
+
+    state.forget("x", "a")
+    state.forget("never", "a")  # forgetting an unknown filing is harmless
+
+    assert not state.is_done("x", "a")
+    assert state.is_done("x", "b")
