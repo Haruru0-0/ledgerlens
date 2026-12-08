@@ -39,6 +39,15 @@ def test_locate_handles_nbsp_and_unicode_line_breaks() -> None:
     assert text[start:end] == "Total net sales\u0085rose−sharply"
 
 
+def test_locate_treats_unicode_hyphens_as_dashes() -> None:
+    # Short quotes (under 40 characters) get no fuzzy fallback, so these must match exactly.
+    for hyphen in ("\u2010", "\u2011", "\u2012"):
+        text = f"Total long{hyphen}term debt rose."
+        spans = locate("long-term debt", text)
+        assert spans == [(6, 20)]
+        assert text[6:20] == f"long{hyphen}term debt"
+
+
 def test_locate_strips_the_quote_and_never_includes_trailing_whitespace() -> None:
     text = "a  Operating income rose.   b"
     spans = locate("  Operating income rose.\n", text)

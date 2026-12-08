@@ -102,6 +102,14 @@ def test_text_needs_a_non_empty_evidence_group() -> None:
         Question.model_validate(raw)
 
 
+@pytest.mark.parametrize("kind", ["text", "multi_step"])
+def test_an_empty_evidence_group_is_rejected(kind: str) -> None:
+    raw = valid_raw()[kind]
+    raw["evidence"] = [[passage()], []]
+    with pytest.raises(ValidationError, match="'evidence' groups must not be empty"):
+        Question.model_validate(raw)
+
+
 def test_multi_step_needs_two_required_facts() -> None:
     raw = valid_raw()["multi_step"]
     raw["required_facts"] = ["only one"]
@@ -231,3 +239,14 @@ def test_crlf_file_loads_and_line_numbers_count_only_newlines(tmp_path: Path) ->
         load_questions(path)
     path.write_bytes("\r\n".join(lines[:2]).encode("utf-8") + b"\r\n")
     assert [q.id for q in load_questions(path)] == ["q-text", "q-num"]
+
+
+def test_bom_file_loads_and_line_numbers_are_unchanged(tmp_path: Path) -> None:
+    raw = valid_raw()
+    path = tmp_path / "q.jsonl"
+    lines = [json.dumps(raw["text"]), json.dumps(raw["numbers"])]
+    path.write_bytes(b"\xef\xbb\xbf" + "\n".join(lines).encode("utf-8") + b"\n")
+    assert [q.id for q in load_questions(path)] == ["q-text", "q-num"]
+    path.write_bytes(b"\xef\xbb\xbf" + "\n".join([*lines, "{bad"]).encode("utf-8") + b"\n")
+    with pytest.raises(ValueError, match="line 3"):
+        load_questions(path)

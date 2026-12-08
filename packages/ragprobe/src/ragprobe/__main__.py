@@ -33,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     if not result.worse:
         print("No question got worse.")
         return 0
-    print(f"Questions that got worse ({len(result.worse)}):")
+    worse_ids = {change.id for change in result.worse}
+    print(f"Questions that got worse ({len(worse_ids)}):")
     for change in result.worse:
         print(f"  {change.id} {change.metric}: {change.before:.3f} -> {change.after:.3f}")
     return 1

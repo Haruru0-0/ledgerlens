@@ -209,6 +209,17 @@ def test_cli_exits_1_and_names_worse_questions(
     assert "q1 rr: 1.000 -> 0.500" in out
 
 
+def test_cli_counts_each_worse_question_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, new = saved_pair(tmp_path, [JUNK_SPAN])
+    assert main(["compare", base, new]) == 1
+    out = capsys.readouterr().out
+    assert "Questions that got worse (1):" in out
+    assert "q1 recall@5: 1.000 -> 0.000" in out
+    assert "q1 rr: 1.000 -> 0.000" in out
+
+
 def test_cli_exits_2_on_a_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base, _ = saved_pair(tmp_path, [SALES_SPAN])
     assert main(["compare", base, str(tmp_path / "missing.json")]) == 2

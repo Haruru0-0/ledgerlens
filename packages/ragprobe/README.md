@@ -1,30 +1,34 @@
 # ragprobe
 
 ragprobe scores a RAG (retrieval-augmented generation) system against a fixed set of test
-questions. It knows nothing about the system it tests: it reads a question file, and later
-versions compare the system's answers and sources with what each question expects.
+questions. It knows nothing about the system it tests. Today it checks a question file,
+finds each gold quote in the source text, scores retrieval (recall@5, recall@10 and MRR),
+saves runs, prints a results table and flags questions that got worse between two runs.
+Scoring the answers themselves comes later.
 It depends only on `pydantic` and the Python standard library.
 
 ## Question file
 
-A question file is JSON Lines: one question per line, blank lines skipped. Every question
-has an `id` (unique in the file), a `type` and the `question` text. Optional fields:
-`dev` (part of the tuning set), `reviewed` (checked by a person), `unit` and `metadata`.
+A question file is JSON Lines (UTF-8, a byte-order mark is allowed): one question per
+line, blank lines skipped. Every question has an `id` (unique in the file), a `type` and
+the `question` text. Optional fields: `dev` (part of the tuning set), `reviewed` (checked
+by a person), `unit` and `metadata`.
 Unknown keys are rejected.
 
 | type | must have | must not have |
 | --- | --- | --- |
-| `text` | `answer`, at least one non-empty `evidence` group | |
+| `text` | `answer`, at least one `evidence` group | |
 | `numbers` | `sql`, `expected` | |
 | `multi_step` | `answer`, at least 2 `required_facts` | |
 | `unanswerable` | | `answer`, `evidence`, `sql`, `expected` |
 
 `evidence` is a list of groups of passages. Each passage is `{"doc_id", "section", "quote"}`,
 with a word-for-word quote of 40 to 800 characters. Every group must be supported; the
-passages inside a group are alternatives, so any one of them is enough.
+passages inside a group are alternatives, so any one of them is enough. A group must not
+be empty, whatever the question type.
 
 ```json
-{"id": "msft-rd", "type": "text", "question": "How much did Microsoft spend on R&D in 2024?", "answer": "$29.5 billion", "evidence": [[{"doc_id": "MSFT-2024", "section": "Item 7", "quote": "Research and development expenses increased ... to $29.5 billion."}]]}
+{"id": "msft-rd", "type": "text", "question": "How much did Microsoft spend on R&D in 2024?", "answer": "$29.5 billion", "evidence": [[{"doc_id": "MSFT-2024", "section": "Item 7", "quote": "Research and development expenses were $29.5 billion in fiscal year 2024."}]]}
 {"id": "future", "type": "unanswerable", "question": "What will Apple earn in 2030?"}
 ```
 
@@ -59,7 +63,8 @@ union of what its passages matched. If any quote is not found, it raises one
 
 `locate(quote, text)` ignores case and differences in whitespace (including non-breaking
 spaces and Unicode line breaks), curly versus straight quotes and dashes, and returns
-every exact match. If there is none and the quote is at least 40 characters, it tries one
+every exact match (hyphens U+2010 to U+2012, en and em dashes and the minus sign all
+count as "-"). If there is none and the quote is at least 40 characters, it tries one
 fuzzy match (`difflib`, similarity at least 0.9).
 
 A retrieved span is relevant to a gold span when both are in the same document and

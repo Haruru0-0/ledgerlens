@@ -54,8 +54,11 @@ class Question(BaseModel):
         problems: list[str] = []
         if self.type in ("text", "multi_step") and self.answer is None:
             problems.append("needs an 'answer'")
-        if self.type == "text" and not any(self.evidence):
-            problems.append("needs at least one non-empty 'evidence' group")
+        if self.type == "text" and not self.evidence:
+            problems.append("needs at least one 'evidence' group")
+        if any(not group for group in self.evidence):
+            # An empty group can never be found, so recall could never reach 1.0.
+            problems.append("'evidence' groups must not be empty")
         if self.type == "numbers":
             if self.sql is None:
                 problems.append("needs 'sql'")
@@ -79,13 +82,14 @@ def load_questions(path: Path) -> list[Question]:
 
     Lines end only at a newline (a carriage return before it is allowed), so quotes
     holding other Unicode line breaks such as U+2028 or U+0085 stay on their line.
-    Blank lines are skipped. Raises `ValueError` naming the line number when a line is
-    not valid JSON, is not a valid question, or repeats an id used earlier.
+    A UTF-8 byte-order mark at the start is ignored. Blank lines are skipped. Raises
+    `ValueError` naming the line number when a line is not valid JSON, is not a valid
+    question, or repeats an id used earlier.
     """
     questions: list[Question] = []
     seen: dict[str, int] = {}
     # Not `read_text().splitlines()`: both treat more characters than "\n" as line breaks.
-    text = path.read_bytes().decode("utf-8")
+    text = path.read_bytes().decode("utf-8-sig")
     for number, raw_line in enumerate(text.split("\n"), start=1):
         line = raw_line.removesuffix("\r")
         if not line.strip():
