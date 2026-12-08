@@ -34,6 +34,14 @@ class Reranker(Protocol):
         ...
 
 
+class NoRerank:
+    """Keeps the search order: the fallback once a hosted reranker's quota is used up."""
+
+    def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]:
+        """Return the first `top_k` hits unchanged."""
+        return hits[:top_k]
+
+
 class CohereReranker:
     """Cached, rate-limited reranking with Cohere."""
 
