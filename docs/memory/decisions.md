@@ -36,3 +36,4 @@ Risks that follow from these: [[gotchas]].
 " only and read as `utf-8-sig`, so quotes keep Unicode line breaks and PowerShell files load.
 - Empty evidence groups are rejected: they would silently cap recall.
 - `baseline*.md` is rebuilt from all saved setup files in the results folder that used the same questions, so re-running one setup after a quota stop keeps the other rows.
+- Hybrid fusion runs in Python (`store._fuse`, Qdrant's RRF constant k=2, ties by point id), not Qdrant's server-side RRF, so results and reranker cache keys repeat exactly. Each side fetches twice its candidate count and sorts by (score, id).

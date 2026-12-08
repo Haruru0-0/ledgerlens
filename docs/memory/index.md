@@ -7,4 +7,4 @@
 - [[gotchas]]: traps and unverified risks
 
 Design: `docs/specs/2026-12-05-ledgerlens-design.md`
-Current plan: `docs/tiered-powers/plans/2026-12-05-ledgerlens-p2-test-set-and-baseline.md` (Tasks 1-10 done, questions approved; next Task 11 baseline)
+Current plan: `docs/tiered-powers/plans/2026-12-05-ledgerlens-p2-test-set-and-baseline.md` (all 11 tasks done; next: write Plan 3, the agent)

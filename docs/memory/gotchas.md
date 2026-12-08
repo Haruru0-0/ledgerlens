@@ -52,3 +52,5 @@ See [[decisions]].
 - `questions_digest` covers ids, question text and evidence only, not answers, expected values or SQL.
 - "Net income" in `facts` is the figure attributable to the company; Walmart, Tesla and ExxonMobil also report a larger consolidated figure, so questions must say "attributable to".
 - Amazon reports no R&D line ("Technology and infrastructure" is not R&D); JPMorgan reports "cash and due from banks". Cross-company questions name these exclusions.
+- Qdrant's server-side RRF returned tied results in a different order on each run (9 of 40 questions changed), which also broke Cohere cache hits. Fixed in 7ad68b9.
+- The local reranker download stalled for about 17 minutes on one file (no HF_TOKEN; Windows has no symlinks, so the HF cache copies files).
