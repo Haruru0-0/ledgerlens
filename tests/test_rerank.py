@@ -151,6 +151,18 @@ def test_cohere_daily_limit_is_quota_exceeded(tmp_path):
     assert fc.calls == 0
 
 
+def test_cohere_monthly_limit_is_quota_exceeded_but_cache_still_serves(tmp_path):
+    fc = FakeCohere()
+    cached = make_cohere(fc, tmp_path).rerank("q", HITS, 3)
+    assert fc.calls == 1
+    capped = make_cohere(fc, tmp_path, RateLimiter(1000, 60, monthly_cap=1))
+    capped.limiter.acquire()  # uses the month's only call
+    assert capped.rerank("q", HITS, 3) == cached
+    with pytest.raises(RerankQuotaExceeded, match="monthly quota"):
+        capped.rerank("other", HITS, 3)
+    assert fc.calls == 1
+
+
 def test_cohere_bad_key_propagates_without_retry(tmp_path):
     fc = FakeCohere()
     fc.script = [UnauthorizedError(body={"message": "invalid api token"})]
@@ -196,6 +208,13 @@ def test_cohere_from_settings_limits_per_minute_and_persists(tmp_path):
     assert rr.model == s.cohere_model
     assert (rr.limiter.max_calls, rr.limiter.period_s, rr.limiter.name) == (7, 60, "cohere")
     assert rr.limiter.state_path == tmp_path / "ratelimit.json"
+    assert rr.limiter.monthly_cap == s.cohere_per_month == 1000
+
+
+def test_cohere_from_settings_monthly_cap(tmp_path):
+    s = Settings(_env_file=None, cohere_api_key="test", cohere_per_month=50, data_dir=tmp_path)
+    rr = CohereReranker.from_settings(s, DiskCache(tmp_path / "c.db"))
+    assert rr.limiter.monthly_cap == 50
 
 
 def test_cohere_from_settings_without_key(tmp_path):

@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     embed_tokens_per_minute: PositiveInt = 30000
     cohere_model: str = "rerank-v3.5"
     cohere_per_minute: PositiveInt = 10
+    # Calls per calendar month (local time), counting retries; Cohere's trial keys allow 1,000.
+    cohere_per_month: PositiveInt = 1000
     sec_per_second: PositiveInt = 8
     collection: str = ""  # if not set, named after the embedding provider
     reranker: Literal["none", "cohere", "local", "auto"] = "auto"

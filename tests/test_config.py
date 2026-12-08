@@ -134,6 +134,7 @@ _POSITIVE = [
     "embed_per_day",
     "embed_tokens_per_minute",
     "cohere_per_minute",
+    "cohere_per_month",
     "sec_per_second",
 ]
 

@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer, with_retry
+from ledgerlens.ratelimit import (
+    DailyQuotaExceeded,
+    MonthlyQuotaExceeded,
+    RateLimiter,
+    TokenPacer,
+    with_retry,
+)
 
 
 class FakeTime:
@@ -72,6 +78,81 @@ def test_daily_count_is_per_name_and_per_day(tmp_path: Path) -> None:
         "gemini": {"2026-01-01": 1, "2026-01-02": 1},
         "cohere": {"2026-01-01": 1},
     }
+
+
+MONTH_STATE = {"x": {"2026-11-30": 9, "2026-12-01": 2, "2026-12-04": 1}}
+
+
+def monthly_limiter(
+    st: Path, cap: int, day: list[date], t: FakeTime | None = None, max_calls: int = 100
+) -> RateLimiter:
+    t = t or FakeTime()
+    return RateLimiter(
+        max_calls,
+        60,
+        monthly_cap=cap,
+        state_path=st,
+        name="x",
+        clock=t.clock,
+        sleep=t.sleep,
+        today=lambda: day[0],
+    )
+
+
+def test_monthly_cap_counts_only_this_month_and_raises_without_sleeping(tmp_path: Path) -> None:
+    st = tmp_path / "rl.json"
+    st.write_text(json.dumps(MONTH_STATE), encoding="utf-8")
+    t = FakeTime()
+    rl = monthly_limiter(st, 3, [date(2026, 12, 5)], t)
+    with pytest.raises(MonthlyQuotaExceeded, match="monthly quota exceeded for 'x'") as info:
+        rl.acquire()
+    assert isinstance(info.value, DailyQuotaExceeded)
+    assert info.value.name == "x"
+    assert t.slept == []
+    assert json.loads(st.read_text(encoding="utf-8")) == MONTH_STATE
+
+
+def test_monthly_cap_allows_calls_up_to_the_cap(tmp_path: Path) -> None:
+    st = tmp_path / "rl.json"
+    st.write_text(json.dumps(MONTH_STATE), encoding="utf-8")
+    rl = monthly_limiter(st, 4, [date(2026, 12, 5)])
+    rl.acquire()
+    with pytest.raises(MonthlyQuotaExceeded):
+        rl.acquire()
+    assert json.loads(st.read_text(encoding="utf-8"))["x"]["2026-12-05"] == 1
+
+
+def test_monthly_cap_resets_in_a_new_month(tmp_path: Path) -> None:
+    st = tmp_path / "rl.json"
+    st.write_text(json.dumps(MONTH_STATE), encoding="utf-8")
+    day = [date(2026, 12, 5)]
+    rl = monthly_limiter(st, 3, day)
+    with pytest.raises(MonthlyQuotaExceeded):
+        rl.acquire()
+    day[0] = date(2027, 1, 1)
+    rl.acquire()
+    assert json.loads(st.read_text(encoding="utf-8"))["x"]["2027-01-01"] == 1
+
+
+def test_monthly_cap_is_checked_again_after_waiting(tmp_path: Path) -> None:
+    """Another process may use the month's quota while this one waits for the window."""
+    st = tmp_path / "rl.json"
+    day = [date(2026, 12, 5)]
+    t = FakeTime()
+    rl = monthly_limiter(st, 2, day, t, max_calls=1)
+    rl.acquire()
+
+    def sleep_while_another_process_calls(seconds: float) -> None:
+        t.sleep(seconds)
+        state = json.loads(st.read_text(encoding="utf-8"))
+        state["x"]["2026-12-01"] = 1
+        st.write_text(json.dumps(state), encoding="utf-8")
+
+    rl._sleep = sleep_while_another_process_calls
+    with pytest.raises(MonthlyQuotaExceeded):
+        rl.acquire()
+    assert t.slept == [pytest.approx(60.0)]
+    assert json.loads(st.read_text(encoding="utf-8"))["x"] == {"2026-12-01": 1, "2026-12-05": 1}
 
 
 def make_pacer(t: FakeTime, max_tokens: int = 100) -> TokenPacer:
@@ -184,4 +265,12 @@ def test_with_retry_does_not_retry_quota() -> None:
         raise DailyQuotaExceeded("gemini")
 
     with pytest.raises(DailyQuotaExceeded):
+        with_retry(fn, is_retryable=lambda e: True, sleep=lambda s: pytest.fail("slept"))
+
+
+def test_with_retry_does_not_retry_monthly_quota() -> None:
+    def fn() -> None:
+        raise MonthlyQuotaExceeded("cohere")
+
+    with pytest.raises(MonthlyQuotaExceeded):
         with_retry(fn, is_retryable=lambda e: True, sleep=lambda s: pytest.fail("slept"))

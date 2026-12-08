@@ -1,4 +1,4 @@
-"""Rate limiting, daily quotas and retries for external API calls."""
+"""Rate limiting, daily and monthly quotas and retries for external API calls."""
 
 import json
 import os
@@ -12,16 +12,28 @@ from pathlib import Path
 class DailyQuotaExceeded(Exception):
     """The daily call cap of the named limiter has been reached."""
 
+    _period = "daily"
+
     def __init__(self, name: str) -> None:
-        super().__init__(f"daily quota exceeded for {name!r}")
+        super().__init__(f"{self._period} quota exceeded for {name!r}")
         self.name = name
 
 
+class MonthlyQuotaExceeded(DailyQuotaExceeded):
+    """The monthly call cap of the named limiter has been reached.
+
+    A subclass of `DailyQuotaExceeded`, so whatever handles a spent quota handles it too.
+    """
+
+    _period = "monthly"
+
+
 class RateLimiter:
-    """Sliding-window limiter with an optional daily cap.
+    """Sliding-window limiter with optional daily and monthly caps.
 
     Daily counts are kept in the JSON file at `state_path` as `{name: {date_iso: count}}`,
     so they survive restarts. Without a `state_path` they last only as long as the object.
+    The month's count is the sum of the day counts of the current calendar month.
     """
 
     def __init__(
@@ -34,10 +46,12 @@ class RateLimiter:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         today: Callable[[], date] = date.today,
+        monthly_cap: int | None = None,
     ) -> None:
         self.max_calls = max_calls
         self.period_s = period_s
         self.daily_cap = daily_cap
+        self.monthly_cap = monthly_cap
         self.state_path = state_path
         self.name = name
         self._clock = clock
@@ -49,9 +63,10 @@ class RateLimiter:
     def acquire(self) -> None:
         """Wait until a call is allowed and record it.
 
-        Raises `DailyQuotaExceeded`, without sleeping, once the daily cap is reached.
+        Raises `DailyQuotaExceeded` or `MonthlyQuotaExceeded`, without sleeping, once
+        the daily or monthly cap is reached.
         """
-        self._check_daily_cap(self._load_state())
+        self._check_caps(self._load_state())
         self._wait_for_window()
         self._record_daily_call()
         self._calls.append(self._clock())
@@ -65,16 +80,21 @@ class RateLimiter:
                 return
             self._sleep(self._calls[0] + self.period_s - now)
 
-    def _check_daily_cap(self, state: dict[str, dict[str, int]]) -> None:
-        if self.daily_cap is None:
-            return
-        if state.get(self.name, {}).get(self._today().isoformat(), 0) >= self.daily_cap:
+    def _check_caps(self, state: dict[str, dict[str, int]]) -> None:
+        days = state.get(self.name, {})
+        today = self._today()
+        if self.daily_cap is not None and days.get(today.isoformat(), 0) >= self.daily_cap:
             raise DailyQuotaExceeded(self.name)
+        if self.monthly_cap is not None:
+            month = today.isoformat()[:7]  # YYYY-MM
+            used = sum(n for day, n in days.items() if day.startswith(month))
+            if used >= self.monthly_cap:
+                raise MonthlyQuotaExceeded(self.name)
 
     def _record_daily_call(self) -> None:
         # Re-read: another limiter may have used the quota or the file while we slept.
         state = self._load_state()
-        self._check_daily_cap(state)
+        self._check_caps(state)
         days = state.setdefault(self.name, {})
         day = self._today().isoformat()
         days[day] = days.get(day, 0) + 1
@@ -147,7 +167,7 @@ def with_retry[T](
 ) -> T:
     """Call `fn`, retrying retryable errors with exponential backoff.
 
-    `DailyQuotaExceeded` is never retried.
+    `DailyQuotaExceeded` (and so `MonthlyQuotaExceeded`) is never retried.
     """
     for i in range(attempts - 1):
         try:

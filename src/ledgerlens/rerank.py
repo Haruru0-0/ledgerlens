@@ -55,12 +55,14 @@ class CohereReranker:
     def from_settings(cls, s: Settings, cache: DiskCache) -> "CohereReranker":
         if not s.cohere_api_key:
             raise ValueError("COHERE_API_KEY is not set")
-        # Trial keys also have a monthly cap; the persisted state keeps a count per day.
+        # Trial keys have a monthly cap. The count is local: calls made with the same key
+        # elsewhere don't show in it, so Cohere's 429 can still come first.
         limiter = RateLimiter(
             s.cohere_per_minute,
             60,
             state_path=s.data_dir / "ratelimit.json",
             name=_LIMITER_NAME,
+            monthly_cap=s.cohere_per_month,
         )
         return cls(cohere.ClientV2(api_key=s.cohere_api_key), s.cohere_model, cache, limiter)
 
