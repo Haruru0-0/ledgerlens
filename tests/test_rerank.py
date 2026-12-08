@@ -13,6 +13,7 @@ from cohere.errors import TooManyRequestsError, UnauthorizedError
 from ledgerlens import rerank
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
+from ledgerlens.embed import ModelUnavailable
 from ledgerlens.models import Chunk, SearchHit
 from ledgerlens.ratelimit import RateLimiter
 from ledgerlens.rerank import CohereReranker, LocalReranker, RerankQuotaExceeded
@@ -254,3 +255,12 @@ def test_local_sorts_by_score(cross_encoder, tmp_path):
     assert ids(hits) == ["c1", "c3", "c4"]
     assert [h.score for h in hits] == [5.0, 4.0, 3.0]
     assert len(LocalReranker("some/model", tmp_path).rerank("q", HITS, 50)) == 5
+
+
+def test_local_model_load_failure_raises_model_unavailable(monkeypatch, tmp_path):
+    def broken(model_name: str, cache_dir: str) -> None:
+        raise OSError("download failed")
+
+    monkeypatch.setattr(rerank, "TextCrossEncoder", broken)
+    with pytest.raises(ModelUnavailable, match="some/model"):
+        LocalReranker("some/model", tmp_path).rerank("q", HITS, 3)

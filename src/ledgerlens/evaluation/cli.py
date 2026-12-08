@@ -1,18 +1,27 @@
-"""The `ledgerlens questions` commands: check, review and approve the test questions.
+"""The evaluation commands: `ledgerlens questions` (check, review and approve the test
+questions) and `ledgerlens eval-retrieval`.
 
 This module must not import `ledgerlens.cli`, which imports it to register the commands.
 """
 
 from collections import Counter
+from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 
 import typer
+from ragprobe.evidence import EvidenceNotFound
 from ragprobe.questions import Question, load_questions, save_questions
+from ragprobe.runs import RunResult, markdown_table, run_retrieval, save_run
 
+from ledgerlens import cli_common
 from ledgerlens.config import Settings, get_settings
+from ledgerlens.embed import ModelUnavailable
 from ledgerlens.evaluation.checks import check_questions, review_sheet
-from ledgerlens.evaluation.corpus import Corpus
+from ledgerlens.evaluation.corpus import Corpus, StaleIndex, retrieval_function
+from ledgerlens.ratelimit import DailyQuotaExceeded
+from ledgerlens.rerank import RerankQuotaExceeded
+from ledgerlens.retrieve import RerankMode, SearchMode, build_retriever
 from ledgerlens.sec.download import read_manifest
 
 QuestionsFile = Annotated[Path, typer.Option("--questions", help="The question file.")]
@@ -77,6 +86,124 @@ def approve(
         [q.model_copy(update={"reviewed": True}) if q.id in wanted else q for q in loaded],
     )
     typer.echo(f"Approved {len(wanted)} question(s).")
+
+
+class Setup(StrEnum):
+    DENSE = "dense"
+    HYBRID = "hybrid"
+    HYBRID_COHERE = "hybrid-cohere"
+    HYBRID_LOCAL = "hybrid-local"
+
+
+# In run order. Never "auto": a run must use one reranker, not switch midway.
+SETUPS: dict[Setup, tuple[SearchMode, RerankMode]] = {
+    Setup.DENSE: ("dense", "none"),
+    Setup.HYBRID: ("hybrid", "none"),
+    Setup.HYBRID_COHERE: ("hybrid", "cohere"),
+    Setup.HYBRID_LOCAL: ("hybrid", "local"),
+}
+K = 10
+CANDIDATES = 30
+
+
+def eval_retrieval(
+    setup: Annotated[
+        list[Setup] | None,
+        typer.Option("--setup", help="A setup to run; may be repeated. All four if not given."),
+    ] = None,
+    dev: Annotated[bool, typer.Option("--dev", help="Only the dev questions.")] = False,
+    no_filters: Annotated[
+        bool, typer.Option("--no-filters", help="Search without ticker and year filters.")
+    ] = False,
+    include_unreviewed: Annotated[
+        bool, typer.Option("--include-unreviewed", help="Also the questions not yet reviewed.")
+    ] = False,
+    collection: Annotated[str | None, typer.Option(help="Qdrant collection to search.")] = None,
+    questions: QuestionsFile = DEFAULT_QUESTIONS,
+    out: Annotated[Path, typer.Option(help="Folder for the result files.")] = Path("eval/results"),
+) -> None:
+    """Measure recall@5, recall@10 and MRR of each retrieval setup on the test questions."""
+    loaded = _load(questions)
+    chosen = [name for name in SETUPS if setup is None or name in setup]
+    selected = [q for q in loaded if (include_unreviewed or q.reviewed) and (q.dev or not dev)]
+    count = sum(q.type == "text" for q in selected)
+    if count == 0:
+        _fail("No approved text questions. Run `ledgerlens questions review`.", 1)
+    s = cli_common.settings(collection)
+    cli_common.require_embed_key(s)
+    if Setup.HYBRID_COHERE in chosen and not s.cohere_api_key:
+        _fail(
+            "COHERE_API_KEY is not set. Add it to .env, "
+            "or leave out the hybrid-cohere setup with --setup.",
+            2,
+        )
+    corpus = Corpus(read_manifest(s.data_dir), s.data_dir)
+    cache = cli_common.cache(s)
+    suffix = "".join(
+        part
+        for part, used in (("-dev", dev), ("-nofilter", no_filters), ("-draft", include_unreviewed))
+        if used
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"Questions: {count} text question(s); setups: {', '.join(chosen)}")
+
+    runs: list[RunResult] = []
+    stopped = False
+    for name in chosen:
+        mode, rerank = SETUPS[name]
+        if rerank == "local":
+            typer.echo("Note: the local reranker downloads about 1 GB the first time.")
+        typer.echo(f"{name}: running...")
+        retriever = build_retriever(s, cache, mode, rerank)
+        retrieve = retrieval_function(
+            retriever, corpus, use_filters=not no_filters, k=K, candidates=CANDIDATES
+        )
+        config = _config(s, mode, rerank, filters=not no_filters)
+        try:
+            with cli_common.qdrant_errors(s):
+                run = run_retrieval(
+                    f"{name}{suffix}", config, selected, retrieve, corpus.section_text
+                )
+        except (RerankQuotaExceeded, DailyQuotaExceeded, ModelUnavailable) as e:
+            typer.echo(f"{name}: stopped, nothing written. {e}", err=True)
+            typer.echo("re-run later: finished calls are cached", err=True)
+            stopped = True
+            continue
+        except (StaleIndex, EvidenceNotFound) as e:
+            _fail(str(e), 1)
+        save_run(run, out / f"{name}{suffix}.json")
+        runs.append(run)
+        m = run.metrics
+        typer.echo(
+            f"{name}: recall@5 {m['recall@5']:.3f}, recall@10 {m['recall@10']:.3f}, "
+            f"MRR {m['mrr']:.3f}"
+        )
+
+    if runs:
+        table = markdown_table(runs)
+        table_path = out / f"baseline{suffix}.md"
+        table_path.write_text(table, encoding="utf-8")
+        typer.echo()
+        typer.echo(table, nl=False)
+        typer.echo(f"Wrote {table_path}")
+    if stopped:
+        raise typer.Exit(1)
+
+
+def _config(s: Settings, mode: SearchMode, rerank: RerankMode, *, filters: bool) -> dict[str, Any]:
+    reranker_model = {"cohere": s.cohere_model, "local": s.local_reranker_model}.get(rerank)
+    embed_model = s.local_embed_model if s.embed_provider == "local" else s.embed_model
+    return {
+        "mode": mode,
+        "rerank": rerank,
+        "reranker_model": reranker_model,
+        "embed_provider": s.embed_provider,
+        "embed_model": embed_model,
+        "collection": s.collection,
+        "filters": filters,
+        "k": K,
+        "candidates": CANDIDATES,
+    }
 
 
 def _load(path: Path) -> list[Question]:

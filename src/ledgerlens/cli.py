@@ -3,22 +3,23 @@
 import io
 import logging
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from functools import partial
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any
 
 import httpx
 import typer
-from pydantic import ValidationError
 from qdrant_client import QdrantClient
-from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.chunking import chunk_section
-from ledgerlens.config import Company, Settings, get_settings, load_companies, load_metric_map
+from ledgerlens.cli_common import cache as _cache
+from ledgerlens.cli_common import fail as _fail
+from ledgerlens.cli_common import qdrant_errors as _qdrant_errors
+from ledgerlens.cli_common import require_embed_key as _require_embed_key
+from ledgerlens.cli_common import settings as _settings
+from ledgerlens.config import Company, Settings, load_companies, load_metric_map
 from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
-from ledgerlens.evaluation.cli import questions_app
+from ledgerlens.evaluation.cli import eval_retrieval, questions_app
 from ledgerlens.ingest import IngestState, ingest_filings
 from ledgerlens.models import FilingRecord, Filters, SearchHit
 from ledgerlens.numbers.facts import (
@@ -31,12 +32,13 @@ from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter
 from ledgerlens.rerank import RerankQuotaExceeded
 from ledgerlens.retrieve import RerankMode, SearchMode, build_retriever
 from ledgerlens.sec.download import EdgarSource, download_filings, read_manifest
-from ledgerlens.store import CollectionMismatch, QdrantStore
+from ledgerlens.store import QdrantStore
 
 _SNIPPET_CHARS = 300
 
 app = typer.Typer(help="Agentic RAG over SEC 10-K filings.", no_args_is_help=True)
 app.add_typer(questions_app, name="questions")
+app.command("eval-retrieval")(eval_retrieval)
 
 
 @app.callback()
@@ -193,49 +195,6 @@ def _fetch_facts(
     return merge_companyfacts(found)
 
 
-@contextmanager
-def _qdrant_errors(s: Settings) -> Iterator[None]:
-    """Turn a failure to talk to Qdrant, or a wrong collection, into a message and exit code 1."""
-    where = f"{s.qdrant_url} (collection {s.collection!r})"
-    try:
-        yield
-    except CollectionMismatch as e:
-        _fail(
-            f"{e} EMBED_DIM is {s.embed_dim}. Check EMBED_DIM and --collection, "
-            "or choose a new collection name.",
-            1,
-        )
-    except ResponseHandlingException as e:
-        _fail(f"Cannot reach Qdrant at {where}: {e.source}. Is it running?", 1)
-    except UnexpectedResponse as e:
-        if e.status_code == 404:
-            _fail(
-                f"Collection {s.collection!r} does not exist at Qdrant {s.qdrant_url}. "
-                "Check --collection, or run `ledgerlens ingest` for it first.",
-                1,
-            )
-        _fail(f"Qdrant at {where} answered {e.status_code} {e.reason_phrase}.", 1)
-
-
-def _settings(collection: str | None = None) -> Settings:
-    """The settings, with `collection` in place of the configured one if given."""
-    try:
-        s = get_settings()
-        return s if collection is None else s.with_collection(collection)
-    except ValidationError as e:
-        problems = [
-            ": ".join([*(str(part).upper() for part in err["loc"]), err["msg"]])
-            for err in e.errors()
-        ]
-        _fail("Bad settings. " + "; ".join(problems), 2)
-    except ValueError as e:
-        _fail(str(e), 2)
-
-
-def _cache(s: Settings) -> DiskCache:
-    return DiskCache(s.data_dir / "cache.db")
-
-
 def _sec_limiter(s: Settings) -> RateLimiter:
     return RateLimiter(s.sec_per_second, 1, name="sec")
 
@@ -246,18 +205,8 @@ def _require_user_agent(s: Settings) -> str:
     return s.sec_user_agent
 
 
-def _require_embed_key(s: Settings) -> None:
-    if s.embed_provider == "gemini" and not s.gemini_api_key:
-        _fail("GEMINI_API_KEY is not set. Add it to .env.", 2)
-
-
 def _require_manifest(s: Settings) -> list[FilingRecord]:
     records = read_manifest(s.data_dir)
     if not records:
         _fail(f"No filings in {s.data_dir}. Run `ledgerlens download` first.", 1)
     return records
-
-
-def _fail(message: str, code: int) -> NoReturn:
-    typer.echo(message, err=True)
-    raise typer.Exit(code)

@@ -13,6 +13,7 @@ from fastembed.rerank.cross_encoder import TextCrossEncoder
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
+from ledgerlens.embed import ModelUnavailable
 from ledgerlens.models import SearchHit
 from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, with_retry
 
@@ -128,12 +129,19 @@ class LocalReranker:
     def rerank(self, query: str, hits: list[SearchHit], top_k: int) -> list[SearchHit]:
         """Return the best `top_k` hits by the cross-encoder's score.
 
-        The first call loads the model, downloading it if it is not in `model_dir`.
+        The first call loads the model, downloading it if it is not in `model_dir`;
+        raises `ModelUnavailable` if that fails.
         """
         if not hits:
             return []
         if self._model is None:
-            self._model = TextCrossEncoder(self.model_name, cache_dir=str(self.model_dir))
+            try:
+                self._model = TextCrossEncoder(self.model_name, cache_dir=str(self.model_dir))
+            except Exception as e:
+                raise ModelUnavailable(
+                    f"Could not load the reranking model {self.model_name} "
+                    f"into {self.model_dir}: {e}"
+                ) from e
         scores = self._model.rerank(query, [hit.chunk.text for hit in hits])
         return _best(hits, scores, top_k)
 
