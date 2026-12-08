@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from ledgerlens.config import Settings, get_settings, load_companies
+from ledgerlens.config import Settings, get_settings, load_companies, load_metric_map
 
 
 def test_load_companies_reads_ten_tickers_and_years() -> None:
@@ -187,3 +187,30 @@ def test_the_values_shown_in_env_example_are_the_defaults(no_env: None, tmp_path
     uncommented = tmp_path / "all.env"
     uncommented.write_text("\n".join(_ENV_LINE.findall(text)), encoding="utf-8")
     assert Settings(_env_file=uncommented) == settings()
+
+
+def _metrics_yaml(tmp_path: Path, notes: str) -> Path:
+    path = tmp_path / "metrics.yaml"
+    path.write_text(
+        "metrics:\n"
+        "  - name: x\n    description: d\n    kind: duration\n    unit: USD\n"
+        f"    tags: [Revenues]\n    notes:\n      JNJ:\n{notes}",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize("key", ["2020", '"2020"'])
+def test_metric_note_years_load_as_int(tmp_path: Path, key: str) -> None:
+    (metric,) = load_metric_map(_metrics_yaml(tmp_path, f"        {key}: A note.\n"))
+    assert metric.notes == {"JNJ": {2020: "A note."}}
+    assert all(type(year) is int for year in metric.notes["JNJ"])
+
+
+def test_metric_note_year_must_be_a_year(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="twenty"):
+        load_metric_map(_metrics_yaml(tmp_path, "        twenty: A note.\n"))
+
+
+def test_a_metric_without_notes_has_none() -> None:
+    assert next(m for m in load_metric_map() if m.name == "net_income").notes == {}

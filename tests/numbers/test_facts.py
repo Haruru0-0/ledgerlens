@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from ledgerlens.cache import DiskCache
-from ledgerlens.config import Company, load_metric_map
+from ledgerlens.config import Company, MetricDef, load_metric_map
 from ledgerlens.numbers.facts import (
     FactRow,
     extract_facts,
@@ -271,6 +271,67 @@ def test_override_replaces_default_tags():
     assert _row(only_default, "revenue", company=Company("JPM", "JPMorgan Chase")).value is None
 
 
+JNJ = Company("JNJ", "Johnson & Johnson")
+NOTED = MetricDef(
+    name="revenue",
+    description="d",
+    kind="duration",
+    unit="USD",
+    tags=["Revenues"],
+    notes={"JNJ": {2022: "Not comparable."}},
+)
+
+
+def _annual(val: float, year: int) -> dict[str, Any]:
+    return _entry(
+        val, f"{year}-12-31", start=f"{year}-01-01", filed=f"{year + 1}-02-01", accn=f"a-{year}"
+    )
+
+
+def test_note_set_only_on_configured_ticker_and_year():
+    facts = _facts(Revenues=[_annual(1, 2021), _annual(2, 2022), _annual(3, 2023)])
+    rows = extract_facts(facts, JNJ, [NOTED], range(2021, 2024))
+    assert [(r.fiscal_year, r.note) for r in rows] == [
+        (2021, None),
+        (2022, "Not comparable."),
+        (2023, None),
+    ]
+    other = extract_facts(facts, CO, [NOTED], range(2021, 2024))
+    assert all(r.note is None for r in other)
+
+
+def test_no_note_on_a_row_without_a_value():
+    facts = _facts(ProfitLoss=[_annual(1, 2022)])  # the year exists, revenue does not
+    (row,) = extract_facts(facts, JNJ, [NOTED], range(2022, 2023))
+    assert row.value is None and row.note is None
+
+
+def test_jnj_rd_expense_uses_only_the_tag_without_acquired_research():
+    m = next(m for m in load_metric_map() if m.name == "rd_expense")
+    assert m.overrides["JNJ"] == ["ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"]
+    facts = _facts(
+        ResearchAndDevelopmentExpense=[_entry(0, "2023-12-31", start="2023-01-01")],
+        ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost=[
+            _entry(15, "2023-12-31", start="2023-01-01")
+        ],
+    )
+    row = _row(facts, "rd_expense", company=JNJ)
+    assert (row.value, row.xbrl_tag) == (
+        15,
+        "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+    )
+    assert _row(facts, "rd_expense").value == 0  # other companies keep the default order
+
+
+def test_real_metric_map_notes_jnj_2020_revenue_and_rd_expense():
+    by_name = {m.name: m for m in METRICS}
+    noted = {name: m.notes for name, m in by_name.items() if m.notes}
+    assert set(noted) == {"revenue", "rd_expense"}
+    for notes in noted.values():
+        assert list(notes) == ["JNJ"] and list(notes["JNJ"]) == [2020]
+        assert "consumer health" in notes["JNJ"][2020]
+
+
 def test_metric_map_contents():
     by_name = {m.name: m for m in METRICS}
     assert {name: (m.kind, m.unit, m.tags) for name, m in by_name.items()} == {
@@ -324,6 +385,19 @@ def test_duckdb_load_and_query(tmp_path):
         ).fetchone() == (2023, date(2023, 9, 30), "Assets")
         assert con.execute("select count(*) from metrics").fetchone() == (len(METRICS),)
         assert con.execute("select unit from metrics where metric='cash'").fetchone() == ("USD",)
+    finally:
+        con.close()
+
+
+def test_duckdb_facts_table_has_a_note_column_last(tmp_path):
+    db = tmp_path / "n.duckdb"
+    facts = _facts(Revenues=[_annual(2, 2022)])
+    load_facts_duckdb(extract_facts(facts, JNJ, [NOTED], range(2022, 2023)), [NOTED], db)
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        columns = [r[0] for r in con.execute("describe facts").fetchall()]
+        assert columns[-1] == "note"
+        assert con.execute("select note from facts").fetchone() == ("Not comparable.",)
     finally:
         con.close()
 

@@ -1,5 +1,6 @@
 # Key financial metrics taken from XBRL company facts (us-gaap).
 # `tags` are tried in order; `overrides` replaces them for the named ticker.
+# `notes` (ticker -> fiscal year -> text) mark figures that are not comparable.
 metrics:
   - name: revenue
     description: Total revenue for the fiscal year.
@@ -8,6 +9,9 @@ metrics:
     tags: [Revenues, RevenueFromContractWithCustomerExcludingAssessedTax, SalesRevenueNet]
     overrides:
       JPM: [RevenuesNetOfInterestExpense]
+    notes:
+      JNJ:
+        2020: "As first reported, including the consumer health business separated in 2023; later years exclude it. Not comparable with later years."
   - name: net_income
     description: Net income (loss) for the fiscal year.
     kind: duration
@@ -23,6 +27,12 @@ metrics:
     kind: duration
     unit: USD
     tags: [ResearchAndDevelopmentExpense, ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost]
+    overrides:
+      # J&J's ResearchAndDevelopmentExpense tag holds only small acquired-research amounts (0 in FY2021-2022).
+      JNJ: [ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost]
+    notes:
+      JNJ:
+        2020: "As first reported, including the consumer health business separated in 2023; later years exclude it. Not comparable with later years."
   - name: total_assets
     description: Total assets at the end of the fiscal year.
     kind: instant

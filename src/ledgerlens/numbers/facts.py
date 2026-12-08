@@ -30,6 +30,7 @@ class FactRow:
     unit: str
     source_accession: str | None
     xbrl_tag: str | None
+    note: str | None = None  # why the figure is not comparable; only on a reported value
 
 
 def fetch_companyfacts(
@@ -86,12 +87,14 @@ def extract_facts(
     Only figures for the period ending on the company's fiscal year end count. The first
     of the metric's tags with such a value for the year wins. A metric without one, and
     every metric of a year whose end no 10-K shows, gets a row with `value=None`.
+    A row with a value gets the metric's note for the company and year, if any.
     """
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     year_ends = _fiscal_year_ends(gaap)
     rows = []
     for metric in metrics:
         tags = metric.overrides.get(company.ticker, metric.tags)
+        notes = metric.notes.get(company.ticker, {})
         by_tag = [(tag, _year_end_entries(gaap, tag, metric, year_ends)) for tag in tags]
         for year in years:
             tag, entry = next(
@@ -109,6 +112,7 @@ def extract_facts(
                     unit=metric.unit,
                     source_accession=None if entry is None else entry["accn"],
                     xbrl_tag=tag,
+                    note=None if entry is None else notes.get(year),
                 )
             )
     return rows
@@ -127,7 +131,7 @@ def load_facts_duckdb(rows: list[FactRow], metrics: list[MetricDef], db_path: Pa
             "CREATE OR REPLACE TABLE facts ("
             "ticker VARCHAR, company VARCHAR, fiscal_year INTEGER, fiscal_year_end DATE, "
             "metric VARCHAR, value DOUBLE, unit VARCHAR, source_accession VARCHAR, "
-            "xbrl_tag VARCHAR, PRIMARY KEY (ticker, fiscal_year, metric))"
+            "xbrl_tag VARCHAR, note VARCHAR, PRIMARY KEY (ticker, fiscal_year, metric))"
         )
         con.execute(
             "CREATE OR REPLACE TABLE metrics (metric VARCHAR, description VARCHAR, unit VARCHAR)"
@@ -135,7 +139,7 @@ def load_facts_duckdb(rows: list[FactRow], metrics: list[MetricDef], db_path: Pa
         # `executemany` rejects an empty list.
         if rows:
             con.executemany(
-                "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [astuple(row) for row in rows],
             )
         if metrics:

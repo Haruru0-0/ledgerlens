@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 import yaml
 from pydantic import PositiveInt, model_validator
@@ -134,6 +134,8 @@ class MetricDef:
     unit: str
     tags: list[str]  # us-gaap XBRL tags, in order of preference
     overrides: dict[str, list[str]] = field(default_factory=dict)  # ticker -> tags
+    # ticker -> fiscal year -> a note on a figure that is not comparable
+    notes: dict[str, dict[int, str]] = field(default_factory=dict)
 
 
 def load_metric_map(path: Path = Path("config/metrics.yaml")) -> list[MetricDef]:
@@ -144,8 +146,24 @@ def load_metric_map(path: Path = Path("config/metrics.yaml")) -> list[MetricDef]
     if not path.is_absolute():
         path = _REPO_ROOT / path
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    metrics = [MetricDef(**m) for m in raw["metrics"]]
+    metrics = [MetricDef(**{**m, "notes": _note_years(m)}) for m in raw["metrics"]]
     for metric in metrics:
         if metric.kind not in get_args(MetricKind):
             raise ValueError(f"metric {metric.name!r} has unknown kind {metric.kind!r}")
     return metrics
+
+
+def _note_years(metric: dict[str, Any]) -> dict[str, dict[int, str]]:
+    """Return the metric's notes with the fiscal years as ints, even if quoted."""
+    notes: dict[str, dict[int, str]] = {}
+    for ticker, by_year in (metric.get("notes") or {}).items():
+        notes[ticker] = {}
+        for year, text in by_year.items():
+            try:
+                notes[ticker][int(year)] = text
+            except ValueError:
+                raise ValueError(
+                    f"metric {metric.get('name')!r} has a note for {ticker} under {year!r}, "
+                    "which is not a fiscal year"
+                ) from None
+    return notes
