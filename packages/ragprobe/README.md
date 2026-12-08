@@ -44,5 +44,6 @@ reviewed = [q.model_copy(update={"reviewed": True}) for q in questions]
 save_questions(path, reviewed)  # atomic; the digest does not change
 ```
 
-`questions_digest` fingerprints the ids, questions and evidence, ignoring order and the
-`reviewed` flag, so a results file can record exactly which test set it was scored on.
+`questions_digest` identifies the retrieval test set: the question ids, the question text
+and their gold evidence, ignoring order and the `reviewed` flag. It does not cover answers,
+expected values, SQL or any other field, so a changed answer keeps the same digest.

@@ -209,3 +209,25 @@ def test_ragprobe_never_imports_ledgerlens() -> None:
     for file in files:
         text = file.read_text(encoding="utf-8")
         assert "ledgerlens" not in text, f"{file.name} mentions ledgerlens"
+
+
+def test_round_trip_keeps_unicode_line_breaks_in_quotes(tmp_path: Path) -> None:
+    raw = valid_raw()
+    raw["text"]["evidence"] = [[passage(QUOTE + "\u2028Second line\u0085third line")]]
+    raw["text"]["answer"] = "$13.6\u2028billion"
+    questions = [Question.model_validate(raw["text"]), Question.model_validate(raw["numbers"])]
+    path = tmp_path / "q.jsonl"
+    save_questions(path, questions)
+    assert load_questions(path) == questions
+
+
+def test_crlf_file_loads_and_line_numbers_count_only_newlines(tmp_path: Path) -> None:
+    raw = valid_raw()
+    raw["text"]["answer"] = "a\u2028b"
+    path = tmp_path / "q.jsonl"
+    lines = [json.dumps(raw["text"], ensure_ascii=False), json.dumps(raw["numbers"]), "{bad"]
+    path.write_bytes("\r\n".join(lines).encode("utf-8") + b"\r\n")
+    with pytest.raises(ValueError, match="line 3"):
+        load_questions(path)
+    path.write_bytes("\r\n".join(lines[:2]).encode("utf-8") + b"\r\n")
+    assert [q.id for q in load_questions(path)] == ["q-text", "q-num"]

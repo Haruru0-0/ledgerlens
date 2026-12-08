@@ -77,12 +77,17 @@ class Question(BaseModel):
 def load_questions(path: Path) -> list[Question]:
     """Read and check a question file.
 
+    Lines end only at a newline (a carriage return before it is allowed), so quotes
+    holding other Unicode line breaks such as U+2028 or U+0085 stay on their line.
     Blank lines are skipped. Raises `ValueError` naming the line number when a line is
     not valid JSON, is not a valid question, or repeats an id used earlier.
     """
     questions: list[Question] = []
     seen: dict[str, int] = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    # Not `read_text().splitlines()`: both treat more characters than "\n" as line breaks.
+    text = path.read_bytes().decode("utf-8")
+    for number, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.removesuffix("\r")
         if not line.strip():
             continue
         try:
