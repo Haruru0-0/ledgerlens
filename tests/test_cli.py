@@ -22,6 +22,7 @@ from ledgerlens.models import Chunk, FilingRecord, Filters, SearchHit
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.rerank import RerankQuotaExceeded
 from ledgerlens.sec.download import DownloadReport
+from ledgerlens.store import CollectionMismatch
 
 FIXTURES = Path(__file__).parent / "fixtures"
 USER_AGENT = "Test Person test@example.com"
@@ -401,6 +402,23 @@ def test_ingest_rejected_by_qdrant(
     )
 
 
+def mismatch(collection: str) -> CollectionMismatch:
+    return CollectionMismatch(f"Collection {collection!r} has dense vectors of size 4, not 768.")
+
+
+def test_ingest_into_a_mismatched_collection_exits_1(
+    monkeypatch: pytest.MonkeyPatch, services: list[FakeQdrantStore]
+) -> None:
+    set_env(monkeypatch, GEMINI_API_KEY="test-key")
+    write_manifest(("AAPL", "320193", 2023))
+    FakeQdrantStore.errors["ensure_collection"] = mismatch("other")
+
+    result = runner.invoke(cli.app, ["ingest", "--collection", "other"])
+
+    assert_clean_failure(result, "'other'", "EMBED_DIM")
+    assert services[0].log == []  # nothing was written
+
+
 class FakeRetriever:
     def __init__(self, hits: list[SearchHit], error: Exception | None = None) -> None:
         self.hits = hits
@@ -494,6 +512,12 @@ def test_search_with_qdrant_trouble(
     install(monkeypatch, FakeRetriever([], error))
     result = runner.invoke(cli.app, ["search", "q", "--collection", "nope"])
     assert_clean_failure(result, message, "http://127.0.0.1:1", "'nope'")
+
+
+def test_search_in_a_mismatched_collection_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, FakeRetriever([], mismatch("nope")))
+    result = runner.invoke(cli.app, ["search", "q", "--collection", "nope"])
+    assert_clean_failure(result, "'nope'", "EMBED_DIM")
 
 
 def test_search_with_cohere_but_no_key_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,6 +22,10 @@ _PAYLOAD_INDEXES = {
 }
 
 
+class CollectionMismatch(ValueError):
+    """A collection's vectors are not the ones this store reads and writes."""
+
+
 class QdrantStore:
     """One Qdrant collection of chunks, each with a dense and a BM25 vector."""
 
@@ -29,10 +33,50 @@ class QdrantStore:
         self.client = client
         self.collection = collection
         self.dim = dim
+        # Set by a passing `check_schema`, so that `search` checks only once.
+        self._schema_ok = False
+
+    def check_schema(self) -> None:
+        """Raise `CollectionMismatch` unless the collection has the expected vectors.
+
+        Those are a dense vector named "dense" of size `dim` with cosine distance,
+        and a sparse vector named "bm25". A missing collection raises Qdrant's own
+        not-found error.
+        """
+        params = self.client.get_collection(self.collection).config.params
+        name = repr(self.collection)
+        vectors = params.vectors
+        dense = vectors.get(_DENSE) if isinstance(vectors, dict) else None
+        if dense is None:
+            raise CollectionMismatch(
+                f"Collection {name} has no dense vector named {_DENSE!r}; "
+                "it was not made by ledgerlens."
+            )
+        if dense.size != self.dim:
+            raise CollectionMismatch(
+                f"Collection {name} has dense vectors of size {dense.size}, "
+                f"but this run uses size {self.dim}."
+            )
+        if dense.distance != models.Distance.COSINE:
+            raise CollectionMismatch(
+                f"Collection {name} uses {dense.distance.value} distance, not Cosine."
+            )
+        if _SPARSE not in (params.sparse_vectors or {}):
+            raise CollectionMismatch(
+                f"Collection {name} has no sparse vector named {_SPARSE!r}; "
+                "it was not made by ledgerlens."
+            )
+        self._schema_ok = True
 
     def ensure_collection(self) -> None:
-        """Create the collection and its payload indexes if they are missing."""
-        if not self.client.collection_exists(self.collection):
+        """Create the collection and its payload indexes if they are missing.
+
+        An existing collection is checked first, and left alone if its vectors
+        do not match (`CollectionMismatch`).
+        """
+        if self.client.collection_exists(self.collection):
+            self.check_schema()
+        else:
             self.client.create_collection(
                 self.collection,
                 vectors_config={
@@ -77,8 +121,10 @@ class QdrantStore:
 
         With `sparse_q`, the dense and BM25 rankings are merged by reciprocal rank
         fusion and the score is the fused one; without it, the score is the cosine
-        similarity.
+        similarity. The collection's vectors are checked on the first search.
         """
+        if not self._schema_ok:
+            self.check_schema()
         query_filter = _to_filter(filters)
         if sparse_q is None:
             response = self.client.query_points(

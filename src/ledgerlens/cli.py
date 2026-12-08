@@ -30,7 +30,7 @@ from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter
 from ledgerlens.rerank import RerankQuotaExceeded
 from ledgerlens.retrieve import RerankMode, SearchMode, build_retriever
 from ledgerlens.sec.download import EdgarSource, download_filings, read_manifest
-from ledgerlens.store import QdrantStore
+from ledgerlens.store import CollectionMismatch, QdrantStore
 
 _SNIPPET_CHARS = 300
 
@@ -193,10 +193,16 @@ def _fetch_facts(
 
 @contextmanager
 def _qdrant_errors(s: Settings) -> Iterator[None]:
-    """Turn a failure to talk to Qdrant into a message and exit code 1."""
+    """Turn a failure to talk to Qdrant, or a wrong collection, into a message and exit code 1."""
     where = f"{s.qdrant_url} (collection {s.collection!r})"
     try:
         yield
+    except CollectionMismatch as e:
+        _fail(
+            f"{e} EMBED_DIM is {s.embed_dim}. Check EMBED_DIM and --collection, "
+            "or choose a new collection name.",
+            1,
+        )
     except ResponseHandlingException as e:
         _fail(f"Cannot reach Qdrant at {where}: {e.source}. Is it running?", 1)
     except UnexpectedResponse as e:
