@@ -16,6 +16,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pyyaml>=6.0.4",
     "qdrant-client>=1.20.0",
+    "ragprobe",
     "typer>=0.29.3",
     "tzdata>=2026.6",
 ]
@@ -26,6 +27,12 @@ ledgerlens = "ledgerlens.cli:app"
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = ["packages/ragprobe"]
+
+[tool.uv.sources]
+ragprobe = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -42,9 +49,9 @@ extend-exclude = ["*.md"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+files = ["src", "packages/ragprobe/src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages/ragprobe/tests"]
 markers = ["integration: needs running Qdrant"]
 addopts = "-m 'not integration'"

@@ -22,6 +22,12 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+members = [
+    "ledgerlens",
+    "ragprobe",
+]
+
 [[package]]
 name = "aiofiles"
 version = "25.1.0"
@@ -944,6 +950,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "qdrant-client" },
+    { name = "ragprobe" },
     { name = "typer" },
     { name = "tzdata" },
 ]
@@ -969,6 +976,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "qdrant-client", specifier = ">=1.20.0" },
+    { name = "ragprobe", editable = "packages/ragprobe" },
     { name = "typer", specifier = ">=0.29.3" },
     { name = "tzdata", specifier = ">=2026.6" },
 ]
@@ -2271,6 +2279,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/a7/59/212766131e3f032ba
 wheels = [
     { url = "https://files.pythonhosted.org/packages/63/f0/f37da771d09d779313ad470945600cb5d3e1a26864126def802a3254b536/qdrant_client-1.20.0-py3-none-any.whl", hash = "sha256:0ab261197a497d16f3bf8a663c22e994f485c9fd7212d3c8b07c1a9de32fc152", size = 471157, upload-time = "2026-10-22T10:26:14.838Z" },
 ]
+
+[[package]]
+name = "ragprobe"
+version = "0.1.0"
+source = { editable = "packages/ragprobe" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2" }]
 
 [[package]]
 name = "rank-bm25"

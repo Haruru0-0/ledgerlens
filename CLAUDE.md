@@ -10,7 +10,7 @@ uv run pytest
 uv run pytest -m integration
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src
+uv run mypy
 ```
 
 Integration tests need Qdrant on port 6333.
