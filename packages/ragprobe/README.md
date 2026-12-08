@@ -76,3 +76,38 @@ from ragprobe import resolve_evidence, score
 gold = resolve_evidence(questions, section_text)
 print(score(retrieved_spans, gold["msft-rd"]))  # {"recall@5": ..., "recall@10": ..., "rr": ...}
 ```
+
+## Running and comparing
+
+`run_retrieval(name, config, questions, retrieve, section_text)` scores one retrieval
+setup. `retrieve(question)` returns the spans the system fetched, best first. Only `text`
+questions are run (a `ValueError` if there are none), and every gold quote is resolved
+before the first `retrieve` call, so a bad quote costs no API quota. Errors from
+`retrieve` are not caught.
+
+The `RunResult` holds the setup `name` and `config`, the `digest` of the questions run,
+each question's scores and retrieved spans, and `metrics`: the means of `recall@5`,
+`recall@10` and `rr` (named `mrr`).
+
+```python
+from pathlib import Path
+
+from ragprobe import compare, load_run, markdown_table, run_retrieval, save_run
+
+run = run_retrieval("dense k=10", {"k": 10}, questions, my_retrieve, section_text)
+save_run(run, Path("runs/dense.json"))  # atomic
+print(markdown_table([load_run(Path("runs/bm25.json")), run]))
+# | Setup | Questions | recall@5 | recall@10 | MRR |
+```
+
+`compare(base, new)` returns the metric `deltas` (new minus base) and the per-question
+scores that went `worse` or `better`. It raises `ValueError` if the two runs used
+different questions (different digests). From the command line:
+
+```
+python -m ragprobe compare runs/base.json runs/new.json
+```
+
+It prints the metric changes and each question that got worse. Exit code 0 means no
+question got worse, 1 means at least one did, and 2 means a file could not be read or
+the runs used different questions.
