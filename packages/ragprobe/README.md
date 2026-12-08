@@ -47,3 +47,32 @@ save_questions(path, reviewed)  # atomic; the digest does not change
 `questions_digest` identifies the retrieval test set: the question ids, the question text
 and their gold evidence, ignoring order and the `reviewed` flag. It does not cover answers,
 expected values, SQL or any other field, so a changed answer keeps the same digest.
+
+## Evidence matching and retrieval scores
+
+At run time each gold quote becomes one or more character spans (`Span(doc_id, section,
+start, end)`, end exclusive) in the text of its section. `resolve_evidence(questions,
+section_text)` does this for every `text` question; `section_text(doc_id, section)`
+returns the section's text, or `None` if it does not exist. Each group's spans are the
+union of what its passages matched. If any quote is not found, it raises one
+`EvidenceNotFound` listing every failing question id and the start of its quote.
+
+`locate(quote, text)` ignores case and differences in whitespace (including non-breaking
+spaces and Unicode line breaks), curly versus straight quotes and dashes, and returns
+every exact match. If there is none and the quote is at least 40 characters, it tries one
+fuzzy match (`difflib`, similarity at least 0.9).
+
+A retrieved span is relevant to a gold span when both are in the same document and
+section and they share at least `MIN_OVERLAP` (40) characters, or the retrieved span
+covers the whole gold span when that is shorter. `score(retrieved, groups)` takes the
+retrieved spans in rank order and returns:
+
+- `recall@5`, `recall@10`: share of groups with a relevant span in the first 5 or 10;
+- `rr`: 1 / rank of the first span relevant to any group, 0 if none in the first 10.
+
+```python
+from ragprobe import resolve_evidence, score
+
+gold = resolve_evidence(questions, section_text)
+print(score(retrieved_spans, gold["msft-rd"]))  # {"recall@5": ..., "recall@10": ..., "rr": ...}
+```
