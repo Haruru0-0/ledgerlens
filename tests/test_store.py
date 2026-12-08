@@ -249,3 +249,24 @@ def test_count_and_delete_by_accession(store: QdrantStore, loaded: Loaded) -> No
 
     assert store.count("AAPL-2023") == 0
     assert store.count() == 2
+
+
+def test_hybrid_breaks_score_ties_by_chunk_id(store: QdrantStore) -> None:
+    # Identical vectors tie on both sides, so only the tie rule decides the order.
+    chunks = [make_chunk("AAPL", 2023, "1A", f"same text {n}", start=n * 10) for n in range(8)]
+    store.upsert(chunks, [[1.0, 0.0, 0.0, 0.0]] * 8, [sparse_for("supply")] * 8)
+    expected = sorted(c.id for c in chunks)
+
+    for _ in range(5):
+        hits = store.search([1.0, 0.0, 0.0, 0.0], sparse_for("supply"), None, 8)
+        assert [h.chunk.id for h in hits] == expected
+
+
+def test_hybrid_fused_scores_follow_reciprocal_rank_fusion(
+    store: QdrantStore, loaded: Loaded
+) -> None:
+    # "supply" matches chunk 0 only, and chunk 0 is also first on the dense side.
+    hits = store.search(loaded.q_vec, loaded.sparse_for("supply"), None, 3)
+    assert hits[0].chunk.id == loaded.chunks[0].id
+    assert hits[0].score == pytest.approx(1 / 2 + 1 / 2)
+    assert hits[1].score == pytest.approx(1 / 3)

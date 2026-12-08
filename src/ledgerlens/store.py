@@ -1,6 +1,7 @@
 """Chunk storage and hybrid (dense + BM25) search in Qdrant."""
 
 from dataclasses import asdict
+from typing import Any
 
 from qdrant_client import QdrantClient, models
 
@@ -20,6 +21,27 @@ _PAYLOAD_INDEXES = {
     "accession": models.PayloadSchemaType.KEYWORD,
     "fiscal_year": models.PayloadSchemaType.INTEGER,
 }
+
+
+# Qdrant's own RRF constant, so fused scores match what its server-side fusion gave.
+_RRF_K = 2
+
+
+def _fuse(sides: list[list[models.ScoredPoint]], limit: int) -> list[SearchHit]:
+    """Reciprocal rank fusion of ranked lists; equal fused scores go by point id.
+
+    Fused in Python rather than by Qdrant, whose fusion orders ties differently from
+    run to run, which made hybrid results (and reranker cache keys) unrepeatable.
+    """
+    scores: dict[str, float] = {}
+    payloads: dict[str, dict[str, Any]] = {}
+    for side in sides:
+        for rank, point in enumerate(side):
+            key = str(point.id)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (rank + _RRF_K)
+            payloads[key] = dict(point.payload or {})
+    best = sorted(scores, key=lambda key: (-scores[key], key))[:limit]
+    return [SearchHit(chunk=Chunk(**payloads[key]), score=scores[key]) for key in best]
 
 
 class CollectionMismatch(ValueError):
@@ -136,26 +158,34 @@ class QdrantStore:
             )
         else:
             candidates = max(limit * _PREFETCH_FACTOR, _PREFETCH_MIN)
-            response = self.client.query_points(
-                self.collection,
-                prefetch=[
-                    models.Prefetch(
-                        query=dense_q, using=_DENSE, filter=query_filter, limit=candidates
-                    ),
-                    models.Prefetch(
-                        query=_sparse_vector(sparse_q),
-                        using=_SPARSE,
-                        filter=query_filter,
-                        limit=candidates,
-                    ),
-                ],
-                query=models.FusionQuery(fusion=models.Fusion.RRF),
-                limit=limit,
-            )
+            dense_side = self._ranked(dense_q, _DENSE, query_filter, candidates)
+            sparse_side = self._ranked(_sparse_vector(sparse_q), _SPARSE, query_filter, candidates)
+            return _fuse([dense_side, sparse_side], limit)
         return [
             SearchHit(chunk=Chunk(**(point.payload or {})), score=point.score)
             for point in response.points
         ]
+
+    def _ranked(
+        self,
+        query: list[float] | models.SparseVector,
+        using: str,
+        query_filter: models.Filter | None,
+        limit: int,
+    ) -> list[models.ScoredPoint]:
+        """One side of a hybrid search, best first, ties broken by point id.
+
+        Qdrant returns equal scores in no fixed order (BM25 ties are common), so it
+        fetches twice as many and sorts; ties at the cut are then far below `limit`.
+        """
+        response = self.client.query_points(
+            self.collection,
+            query=query,
+            using=using,
+            query_filter=query_filter,
+            limit=limit * 2,
+        )
+        return sorted(response.points, key=lambda p: (-p.score, str(p.id)))[:limit]
 
     def count(self, accession: str | None = None) -> int:
         """Number of stored chunks, in all or from one filing."""
