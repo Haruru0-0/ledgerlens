@@ -14,6 +14,8 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings, get_settings
+from ledgerlens.models import FilingRecord
+from ledgerlens.sec.download import read_manifest
 from ledgerlens.store import CollectionMismatch
 
 
@@ -63,6 +65,14 @@ def cache(s: Settings) -> DiskCache:
 def require_embed_key(s: Settings) -> None:
     if s.embed_provider == "gemini" and not s.gemini_api_key:
         fail("GEMINI_API_KEY is not set. Add it to .env.", 2)
+
+
+def require_manifest(s: Settings) -> list[FilingRecord]:
+    """The downloaded filings; stops with a hint if there are none."""
+    records = read_manifest(s.data_dir)
+    if not records:
+        fail(f"No filings in {s.data_dir}. Run `ledgerlens download` first.", 1)
+    return records
 
 
 def fail(message: str, code: int) -> NoReturn:

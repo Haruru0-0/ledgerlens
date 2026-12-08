@@ -16,12 +16,13 @@ from ledgerlens.cli_common import cache as _cache
 from ledgerlens.cli_common import fail as _fail
 from ledgerlens.cli_common import qdrant_errors as _qdrant_errors
 from ledgerlens.cli_common import require_embed_key as _require_embed_key
+from ledgerlens.cli_common import require_manifest as _require_manifest
 from ledgerlens.cli_common import settings as _settings
 from ledgerlens.config import Company, Settings, load_companies, load_metric_map
 from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
 from ledgerlens.evaluation.cli import eval_retrieval, questions_app
 from ledgerlens.ingest import IngestState, ingest_filings
-from ledgerlens.models import FilingRecord, Filters, SearchHit
+from ledgerlens.models import Filters, SearchHit
 from ledgerlens.numbers.facts import (
     extract_facts,
     fetch_companyfacts,
@@ -31,7 +32,7 @@ from ledgerlens.numbers.facts import (
 from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter
 from ledgerlens.rerank import RerankQuotaExceeded
 from ledgerlens.retrieve import RerankMode, SearchMode, build_retriever
-from ledgerlens.sec.download import EdgarSource, download_filings, read_manifest
+from ledgerlens.sec.download import EdgarSource, download_filings
 from ledgerlens.store import QdrantStore
 
 _SNIPPET_CHARS = 300
@@ -203,10 +204,3 @@ def _require_user_agent(s: Settings) -> str:
     if not s.sec_user_agent:
         _fail("SEC_USER_AGENT is not set. Add your name and email to .env; SEC requires it.", 2)
     return s.sec_user_agent
-
-
-def _require_manifest(s: Settings) -> list[FilingRecord]:
-    records = read_manifest(s.data_dir)
-    if not records:
-        _fail(f"No filings in {s.data_dir}. Run `ledgerlens download` first.", 1)
-    return records

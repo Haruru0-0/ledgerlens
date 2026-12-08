@@ -325,3 +325,45 @@ def test_missing_question_file(env: Services, tmp_path: Path) -> None:
     result = invoke("--questions", str(path))
     assert result.exit_code == 1 and no_traceback(result)
     assert f"No question file at {path}." in result.output
+
+
+def table_rows(path: Path = Path("eval/results/baseline.md")) -> list[str]:
+    table = path.read_text(encoding="utf-8")
+    rows = [line for line in table.splitlines() if line.startswith("| ") and "---" not in line]
+    return [row.split("|")[1].strip() for row in rows[1:]]
+
+
+def test_rerun_of_one_setup_completes_the_table(env: Services) -> None:
+    env.errors["hybrid/cohere"] = (RerankQuotaExceeded("Cohere trial limit reached"), 2)
+    result = invoke()
+    assert result.exit_code == 1 and no_traceback(result)
+    assert table_rows() == ["dense", "hybrid", "hybrid-local"]
+
+    env.errors.clear()
+    result = invoke("--setup", "hybrid-cohere")
+    assert result.exit_code == 0, result.output
+    assert table_rows() == ALL_SETUPS
+    assert [(m, r) for m, r, _ in env.built[-1:]] == [("hybrid", "cohere")]
+
+
+def test_result_files_from_other_questions_are_left_out(env: Services) -> None:
+    result = invoke("--setup", "dense")
+    assert result.exit_code == 0, result.output
+    results = Path("eval/results")
+    stale = json.loads((results / "dense.json").read_text(encoding="utf-8"))
+    stale["name"], stale["digest"] = "hybrid", "0" * 64
+    (results / "hybrid.json").write_text(json.dumps(stale), encoding="utf-8")
+    (results / "hybrid-local.json").write_text("not json", encoding="utf-8")
+
+    result = invoke("--setup", "dense")
+    assert result.exit_code == 0, result.output
+    assert table_rows() == ["dense"]
+    assert "hybrid.json" in result.output and "hybrid-local.json" in result.output
+
+
+def test_no_downloaded_filings(env: Services) -> None:
+    get_settings().data_dir.joinpath("raw", "manifest.jsonl").unlink()
+    result = invoke()
+    assert result.exit_code == 1 and no_traceback(result)
+    assert "Run `ledgerlens download` first." in result.output
+    assert env.built == [] and out_files() == []

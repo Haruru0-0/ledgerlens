@@ -234,3 +234,28 @@ def test_approve_unknown_id_changes_nothing(env: Path) -> None:
     result = runner.invoke(cli.app, ["questions", "approve", "b", "zzz", "--questions", str(path)])
     assert result.exit_code == 1 and "zzz" in result.output
     assert path.read_bytes() == before
+
+
+def test_years_that_are_not_numbers_are_a_problem(corpus: Corpus, data_dir: Path) -> None:
+    problems = check_questions([text_q(years=["FY2023"])], corpus, data_dir / "numbers.duckdb")
+    assert len(problems) == 1 and problems[0].startswith("t1: ")
+    assert "metadata.years" in problems[0]
+
+
+@pytest.mark.parametrize("command", ["check", "review"])
+def test_no_downloaded_filings(env: Path, data_dir: Path, command: str) -> None:
+    path = write_questions(env / "q.jsonl", [text_q()])
+    (data_dir / "raw" / "manifest.jsonl").unlink()
+    result = runner.invoke(cli.app, ["questions", command, "--questions", str(path)])
+    assert result.exit_code == 1
+    assert "Run `ledgerlens download` first." in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_bad_settings_name_the_field(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = write_questions(env / "q.jsonl", [text_q()])
+    monkeypatch.setenv("EMBED_DIM", "many")
+    get_settings.cache_clear()
+    result = runner.invoke(cli.app, ["questions", "check", "--questions", str(path)])
+    assert result.exit_code == 2
+    assert "Bad settings. EMBED_DIM: " in result.output

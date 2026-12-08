@@ -7,22 +7,21 @@ This module must not import `ledgerlens.cli`, which imports it to register the c
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any
 
 import typer
 from ragprobe.evidence import EvidenceNotFound
-from ragprobe.questions import Question, load_questions, save_questions
-from ragprobe.runs import RunResult, markdown_table, run_retrieval, save_run
+from ragprobe.questions import Question, load_questions, questions_digest, save_questions
+from ragprobe.runs import RunResult, load_run, markdown_table, run_retrieval, save_run
 
 from ledgerlens import cli_common
-from ledgerlens.config import Settings, get_settings
+from ledgerlens.config import Settings
 from ledgerlens.embed import ModelUnavailable
 from ledgerlens.evaluation.checks import check_questions, review_sheet
 from ledgerlens.evaluation.corpus import Corpus, StaleIndex, retrieval_function
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.rerank import RerankQuotaExceeded
 from ledgerlens.retrieve import RerankMode, SearchMode, build_retriever
-from ledgerlens.sec.download import read_manifest
 
 QuestionsFile = Annotated[Path, typer.Option("--questions", help="The question file.")]
 DEFAULT_QUESTIONS = Path("eval/questions.jsonl")
@@ -37,8 +36,8 @@ questions_app = typer.Typer(
 def check(questions: QuestionsFile = DEFAULT_QUESTIONS) -> None:
     """Check every question against the filings and the numbers database."""
     loaded = _load(questions)
-    s = _settings()
-    corpus = Corpus(read_manifest(s.data_dir), s.data_dir)
+    s = cli_common.settings()
+    corpus = Corpus(cli_common.require_manifest(s), s.data_dir)
     by_type = Counter(q.type for q in loaded)
     typer.echo(
         f"Questions: {len(loaded)} ("
@@ -61,8 +60,8 @@ def check(questions: QuestionsFile = DEFAULT_QUESTIONS) -> None:
 def review(questions: QuestionsFile = DEFAULT_QUESTIONS) -> None:
     """Write eval/review.md: the unreviewed questions with their evidence in context."""
     loaded = _load(questions)
-    s = _settings()
-    corpus = Corpus(read_manifest(s.data_dir), s.data_dir)
+    s = cli_common.settings()
+    corpus = Corpus(cli_common.require_manifest(s), s.data_dir)
     REVIEW_PATH.parent.mkdir(parents=True, exist_ok=True)
     REVIEW_PATH.write_text(review_sheet(loaded, corpus), encoding="utf-8")
     todo = sum(not q.reviewed for q in loaded)
@@ -79,7 +78,7 @@ def approve(
     known = {q.id for q in loaded}
     unknown = [i for i in ids if i not in known]
     if unknown:
-        _fail(f"Unknown id(s): {', '.join(unknown)}. Nothing changed.", 1)
+        cli_common.fail(f"Unknown id(s): {', '.join(unknown)}. Nothing changed.", 1)
     wanted = set(ids)
     save_questions(
         questions,
@@ -128,16 +127,17 @@ def eval_retrieval(
     selected = [q for q in loaded if (include_unreviewed or q.reviewed) and (q.dev or not dev)]
     count = sum(q.type == "text" for q in selected)
     if count == 0:
-        _fail("No approved text questions. Run `ledgerlens questions review`.", 1)
+        cli_common.fail("No approved text questions. Run `ledgerlens questions review`.", 1)
     s = cli_common.settings(collection)
+    records = cli_common.require_manifest(s)
     cli_common.require_embed_key(s)
     if Setup.HYBRID_COHERE in chosen and not s.cohere_api_key:
-        _fail(
+        cli_common.fail(
             "COHERE_API_KEY is not set. Add it to .env, "
             "or leave out the hybrid-cohere setup with --setup.",
             2,
         )
-    corpus = Corpus(read_manifest(s.data_dir), s.data_dir)
+    corpus = Corpus(records, s.data_dir)
     cache = cli_common.cache(s)
     suffix = "".join(
         part
@@ -147,7 +147,6 @@ def eval_retrieval(
     out.mkdir(parents=True, exist_ok=True)
     typer.echo(f"Questions: {count} text question(s); setups: {', '.join(chosen)}")
 
-    runs: list[RunResult] = []
     stopped = False
     for name in chosen:
         mode, rerank = SETUPS[name]
@@ -170,15 +169,16 @@ def eval_retrieval(
             stopped = True
             continue
         except (StaleIndex, EvidenceNotFound) as e:
-            _fail(str(e), 1)
+            cli_common.fail(str(e), 1)
         save_run(run, out / f"{name}{suffix}.json")
-        runs.append(run)
         m = run.metrics
         typer.echo(
             f"{name}: recall@5 {m['recall@5']:.3f}, recall@10 {m['recall@10']:.3f}, "
             f"MRR {m['mrr']:.3f}"
         )
 
+    digest = questions_digest([q for q in selected if q.type == "text"])
+    runs = _saved_runs(out, suffix, digest)
     if runs:
         table = markdown_table(runs)
         table_path = out / f"baseline{suffix}.md"
@@ -208,20 +208,31 @@ def _config(s: Settings, mode: SearchMode, rerank: RerankMode, *, filters: bool)
 
 def _load(path: Path) -> list[Question]:
     if not path.exists():
-        _fail(f"No question file at {path}.", 1)
+        cli_common.fail(f"No question file at {path}.", 1)
     try:
         return load_questions(path)
     except ValueError as e:
-        _fail(str(e), 1)
+        cli_common.fail(str(e), 1)
 
 
-def _settings() -> Settings:
-    try:
-        return get_settings()
-    except ValueError as e:  # pydantic's ValidationError included
-        _fail(f"Bad settings. {e}", 2)
+def _saved_runs(out: Path, suffix: str, digest: str) -> list[RunResult]:
+    """The saved runs of every setup for these questions, in `SETUPS` order.
 
-
-def _fail(message: str, code: int) -> NoReturn:
-    typer.echo(message, err=True)
-    raise typer.Exit(code)
+    So a re-run of one setup (say, after a quota stop) still gives the full table. A file
+    that cannot be read, or was made from other questions, is left out with a note.
+    """
+    runs = []
+    for name in SETUPS:
+        path = out / f"{name}{suffix}.json"
+        if not path.exists():
+            continue
+        try:
+            run = load_run(path)
+        except (OSError, ValueError) as e:
+            typer.echo(f"Left out of the table: {path} cannot be read ({type(e).__name__}).")
+            continue
+        if run.digest != digest:
+            typer.echo(f"Left out of the table: {path} was made from other questions.")
+            continue
+        runs.append(run)
+    return runs

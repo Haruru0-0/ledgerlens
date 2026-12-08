@@ -45,7 +45,11 @@ def _evidence_problems(q: Question, corpus: Corpus) -> list[str]:
     if q.type != "text":
         return problems
     tickers = [str(t).upper() for t in q.metadata.get("tickers") or []]
-    years = [int(y) for y in q.metadata.get("years") or []]
+    try:
+        years = [int(y) for y in q.metadata.get("years") or []]
+    except (TypeError, ValueError):
+        problems.append(f"metadata.years must be whole numbers, got {q.metadata['years']!r}")
+        return problems
     if not tickers or not years:
         problems.append("a text question needs non-empty metadata.tickers and metadata.years")
         return problems
