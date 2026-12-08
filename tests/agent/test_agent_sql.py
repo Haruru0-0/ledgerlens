@@ -1,10 +1,21 @@
+import json
+import math
 import time
 from pathlib import Path
 
 import duckdb
 import pytest
 
-from ledgerlens.agent.sql import SqlError, SqlRefused, SqlTimeout, catalog, run_select
+from ledgerlens.agent.sql import (
+    MAX_CELL_CHARS,
+    MAX_COLUMNS,
+    MAX_RESULT_CHARS,
+    SqlError,
+    SqlRefused,
+    SqlTimeout,
+    catalog,
+    run_select,
+)
 
 
 def _count(db_path: Path) -> int:
@@ -182,3 +193,86 @@ def test_memory_is_bounded(facts_db: Path) -> None:
             row_limit=50,
             timeout_s=10,
         )
+
+
+def _json_size(columns: list[str], rows: list[list[object]]) -> int:
+    return len(json.dumps({"columns": columns, "rows": rows}, allow_nan=False))
+
+
+def test_long_string_cell_is_cut_fast(facts_db: Path) -> None:
+    start = time.monotonic()
+    result = run_select(facts_db, "SELECT repeat('x', 100000000) AS s", row_limit=50, timeout_s=5)
+    assert time.monotonic() - start < 3
+    assert result.truncated is True
+    assert result.rows[0][0] == "x" * MAX_CELL_CHARS + "…"
+
+
+def test_huge_list_cell_is_cut_fast(facts_db: Path) -> None:
+    start = time.monotonic()
+    result = run_select(
+        facts_db, "SELECT list(range) AS l FROM range(10000000)", row_limit=50, timeout_s=1
+    )
+    assert time.monotonic() - start < 3
+    assert result.truncated is True
+    assert isinstance(result.rows[0][0], str)
+    assert len(result.rows[0][0]) == MAX_CELL_CHARS + 1
+    assert _json_size(result.columns, result.rows) <= MAX_RESULT_CHARS
+
+
+def test_result_json_is_capped(facts_db: Path) -> None:
+    result = run_select(
+        facts_db, "SELECT repeat('y', 400) AS s FROM range(1000)", row_limit=1000, timeout_s=5
+    )
+    assert result.truncated is True
+    assert 0 < len(result.rows) < 1000
+    assert _json_size(result.columns, result.rows) <= MAX_RESULT_CHARS
+
+
+def test_too_many_columns_is_an_error(facts_db: Path) -> None:
+    columns = ", ".join(f"{i} AS c{i}" for i in range(MAX_COLUMNS + 1))
+    with pytest.raises(SqlError, match="columns"):
+        run_select(facts_db, f"SELECT {columns}", row_limit=50, timeout_s=5)
+
+
+@pytest.mark.parametrize("timeout_s", [0, -1, math.nan, math.inf])
+def test_timeout_must_be_finite_and_positive(facts_db: Path, timeout_s: float) -> None:
+    with pytest.raises(ValueError, match="timeout_s") as info:
+        run_select(facts_db, "SELECT 1", row_limit=50, timeout_s=timeout_s)
+    assert not isinstance(info.value, SqlError)
+
+
+def test_nan_and_inf_become_none(facts_db: Path) -> None:
+    result = run_select(
+        facts_db,
+        "SELECT 'nan'::DOUBLE, 'inf'::DOUBLE, '-inf'::FLOAT, 1.5::DOUBLE",
+        row_limit=50,
+        timeout_s=5,
+    )
+    assert result.rows == [[None, None, None, 1.5]]
+
+
+def test_errors_hide_local_paths(facts_db: Path) -> None:
+    with pytest.raises(SqlError) as info:
+        run_select(facts_db, f"SELECT * FROM read_csv('{facts_db}')", row_limit=50, timeout_s=5)
+    message = str(info.value)
+    assert str(facts_db.parent) not in message
+    assert facts_db.name in message
+    with pytest.raises(SqlError) as info:
+        run_select(facts_db.parent / "none.duckdb", "SELECT 1", row_limit=50, timeout_s=5)
+    assert str(facts_db.parent) not in str(info.value)
+    assert "none.duckdb" in str(info.value)
+
+
+def test_errors_hide_the_home_folder(facts_db: Path) -> None:
+    with pytest.raises(SqlError) as info:
+        run_select(facts_db, "SELECT * FROM duckdb_secrets()", row_limit=50, timeout_s=5)
+    assert str(Path.home()) not in str(info.value)
+
+
+def test_scrub_matches_any_slash_and_case(facts_db: Path) -> None:
+    from ledgerlens.agent.sql import _scrub
+
+    db = facts_db.resolve().as_posix().upper()
+    home = Path.home().as_posix()
+    scrubbed = _scrub(f"cannot open {db} or {home}/x", facts_db)
+    assert scrubbed == f"cannot open {facts_db.name} or ~/x"

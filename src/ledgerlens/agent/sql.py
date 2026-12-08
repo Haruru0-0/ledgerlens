@@ -2,19 +2,56 @@
 
 The SQL comes from a language model, so it is treated as untrusted. It must parse to
 exactly one SELECT. It runs on a read-only connection that cannot touch files outside
-the database, install or load extensions, or change settings, with a row limit and a
-timeout. Every error message is safe to give back to the model.
+the database, install or load extensions, or change settings, with a row limit, a
+timeout and caps on the size of the result. Error messages carry no local folder paths,
+so they are safe to give back to the model.
 """
 
+import json
+import math
+import re
 import threading
-import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import duckdb
+from duckdb.sqltypes import DuckDBPyType
+
+MAX_CELL_CHARS = 500  # longer text cells are cut and end with "…"
+MAX_RESULT_CHARS = 20_000  # rows stop before the result's JSON passes this
+MAX_COLUMNS = 100
+
+# Column types returned as they are; every other type (text, lists, structs, blobs...)
+# is cast to text and cut to MAX_CELL_CHARS + 1 characters inside DuckDB.
+_SCALAR_TYPES = {
+    "boolean",
+    "tinyint",
+    "smallint",
+    "integer",
+    "bigint",
+    "hugeint",
+    "utinyint",
+    "usmallint",
+    "uinteger",
+    "ubigint",
+    "uhugeint",
+    "float",
+    "double",
+    "decimal",
+    "date",
+    "time",
+    "time with time zone",
+    "timestamp",
+    "timestamp_s",
+    "timestamp_ms",
+    "timestamp_ns",
+    "timestamp with time zone",
+    "interval",
+    "uuid",
+}
 
 _TABLE = (
     "facts(ticker, company, fiscal_year, fiscal_year_end, metric, value, unit, "
@@ -57,19 +94,27 @@ class SqlTimeout(SqlError):
 class SqlResult:
     columns: list[str]
     rows: list[list[Any]]  # JSON-able cells; NULL is None
-    truncated: bool  # more rows matched than `row_limit`
+    truncated: bool  # rows were left out or cells were cut
 
 
 def run_select(db_path: Path, sql: str, *, row_limit: int, timeout_s: float) -> SqlResult:
-    """Run one SELECT on the database at `db_path` and return at most `row_limit` rows."""
+    """Run one SELECT on the database at `db_path` and return a small, JSON-able result.
+
+    At most `row_limit` rows, `MAX_COLUMNS` columns and about `MAX_RESULT_CHARS` of JSON
+    come back; text and nested cells are cut to `MAX_CELL_CHARS` inside DuckDB, so huge
+    values are never turned into Python objects. `truncated` says whether anything was
+    left out or cut.
+    """
+    if row_limit < 1:
+        raise ValueError("row_limit must be at least 1")
+    if not (math.isfinite(timeout_s) and timeout_s > 0):
+        raise ValueError("timeout_s must be a finite number above 0")
     try:
         statements = duckdb.extract_statements(sql)
     except duckdb.Error as e:
-        raise SqlError(str(e)) from e
+        raise SqlError(_scrub(str(e), db_path)) from e
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise SqlRefused("only one SELECT statement is allowed")
-    if row_limit < 1:
-        raise ValueError("row_limit must be at least 1")
 
     con = _connect(db_path)
     timed_out = threading.Event()
@@ -83,9 +128,17 @@ def run_select(db_path: Path, sql: str, *, row_limit: int, timeout_s: float) -> 
     try:
         timer.start()
         try:
-            cursor = con.execute(sql)
-            columns = [d[0] for d in cursor.description or []]
-            fetched = cursor.fetchmany(row_limit + 1)
+            # The relation API wraps the query without pasting its text into new SQL.
+            relation = con.sql(sql)
+            columns = list(relation.columns)
+            if len(columns) > MAX_COLUMNS:
+                raise SqlError(
+                    f"the query returns {len(columns)} columns; select at most {MAX_COLUMNS}"
+                )
+            capped = relation.project(
+                ", ".join(_capped(i + 1, t) for i, t in enumerate(relation.types))
+            )
+            fetched = capped.limit(row_limit + 1).fetchall()
         finally:
             # Stop the timer before the connection is closed; join waits for an
             # interrupt that is already running.
@@ -94,12 +147,27 @@ def run_select(db_path: Path, sql: str, *, row_limit: int, timeout_s: float) -> 
     except duckdb.Error as e:
         if isinstance(e, duckdb.InterruptException) or timed_out.is_set():
             raise SqlTimeout(f"the query took longer than {timeout_s:g} s and was stopped") from e
-        raise SqlError(str(e)) from e
+        raise SqlError(_scrub(str(e), db_path)) from e
     finally:
         con.close()
 
-    rows = [[_cell(value) for value in row] for row in fetched[:row_limit]]
-    return SqlResult(columns=columns, rows=rows, truncated=len(fetched) > row_limit)
+    truncated = len(fetched) > row_limit
+    rows: list[list[Any]] = []
+    size = len(json.dumps({"columns": columns, "rows": []}))
+    for raw in fetched[:row_limit]:
+        row = []
+        for value in raw:
+            if isinstance(value, str) and len(value) > MAX_CELL_CHARS:
+                value = value[:MAX_CELL_CHARS] + "…"
+                truncated = True
+            row.append(_cell(value))
+        row_size = len(json.dumps(row)) + (1 if rows else 0)  # plus a comma
+        if size + row_size > MAX_RESULT_CHARS:
+            truncated = True
+            break
+        rows.append(row)
+        size += row_size
+    return SqlResult(columns=columns, rows=rows, truncated=truncated)
 
 
 def catalog(db_path: Path) -> dict[str, Any]:
@@ -141,7 +209,7 @@ def catalog(db_path: Path) -> dict[str, Any]:
             ).fetchall()
         ]
     except duckdb.Error as e:
-        raise SqlError(str(e)) from e
+        raise SqlError(_scrub(str(e), db_path)) from e
     finally:
         con.close()
     return {
@@ -162,28 +230,44 @@ def _connect(db_path: Path) -> duckdb.DuckDBPyConnection:
     # Checked first: DuckDB would create a missing file (and refuses read-only anyway).
     if not db_path.is_file():
         raise SqlError(
-            f"the numbers database {db_path} does not exist; run `ledgerlens load-numbers`"
+            f"the numbers database {db_path.name} does not exist; run `ledgerlens load-numbers`"
         )
     try:
         return duckdb.connect(str(db_path), read_only=True, config=_CONFIG)
     except duckdb.Error as e:
-        raise SqlError(str(e)) from e
+        raise SqlError(_scrub(str(e), db_path)) from e
+
+
+def _capped(position: int, column_type: DuckDBPyType) -> str:
+    """Return the projection of column `position` (1-based) with its size capped."""
+    if column_type.id in _SCALAR_TYPES:
+        return f"#{position}"
+    return f"left(CAST(#{position} AS VARCHAR), {MAX_CELL_CHARS + 1})"
+
+
+def _scrub(message: str, db_path: Path) -> str:
+    """Replace local folder paths in `message`: the database becomes its file name."""
+    replacements = [(db_path.resolve(), db_path.name), (db_path, db_path.name)]
+    replacements += [(db_path.resolve().parent, "."), (Path.home(), "~")]
+    for path, short in replacements:
+        if str(path) in (".", ""):
+            continue
+        # Windows paths: any case, either slash.
+        parts = re.split(r"[\\/]+", str(path))
+        pattern = r"[\\/]+".join(re.escape(part) for part in parts)
+        literal = short.replace("\\", "\\\\")  # a plain replacement, not a template
+        message = re.sub(pattern, literal, message, flags=re.IGNORECASE)
+    return message
 
 
 def _cell(value: Any) -> Any:
     """Return `value` as something `json.dumps` accepts."""
-    if value is None or isinstance(value, bool | int | float | str):
-        return value
     if isinstance(value, Decimal):
-        return float(value)
+        value = float(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None  # strict JSON has no NaN
+    if value is None or isinstance(value, bool | int | str):
+        return value
     if isinstance(value, datetime | date | time):
         return value.isoformat()
-    if isinstance(value, timedelta | uuid.UUID):
-        return str(value)
-    if isinstance(value, bytes):
-        return value.hex()
-    if isinstance(value, list | tuple):
-        return [_cell(v) for v in value]
-    if isinstance(value, dict):
-        return {str(k): _cell(v) for k, v in value.items()}
-    return str(value)
+    return str(value)  # INTERVAL, UUID
