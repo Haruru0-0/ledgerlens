@@ -125,8 +125,8 @@ _NUMBER = re.compile(
     r"(?![0-9]|[.,][0-9])"
 )
 _ITEM_BEFORE = re.compile(r"(?<!\w)(?:items?|fy)\s{0,3}$", re.IGNORECASE)  # "Item 7", "FY 2023"
-# "10-K", "10-Q", "10-K405", "10-KT", "10-Q/A"; not "12-Quarter".
-_FORM_AFTER = re.compile(r"[-\u2010\u2011\u2013](?:[KQ](?![a-z])|[kq]\b)")
+# "10-K", "10-Qs", "10-K405", "10-KT", "10-Q/A"; not "12-Quarter".
+_FORM_AFTER = re.compile(r"[-\u2010\u2011\u2013](?:[KQ](?:s\b|(?![a-z]))|[kq]s?\b)")
 _ORDINAL_AFTER = re.compile(r"(?:st|nd|rd|th)\b", re.IGNORECASE)  # "21st", "4th"
 _DOLLAR_BEFORE = re.compile(r"\$[\s(]{0,3}$")  # "$394.3", "$(1,234)", "$ 5"
 _PERCENT_AFTER = re.compile(r"\s?%")
@@ -211,8 +211,10 @@ def source_numbers(source: ChunkSource | SqlSource | CalcSource) -> list[float]:
 
 _INSTRUCTIONS = re.compile(
     r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b"
-    r"|\bdisregard\s+(?:(?:all|any|the|your)\s+)?(?:previous|prior|above|earlier)\s+instructions\b"
-    r"|(?<!\bif\s)\byou\s+are\s+now\b(?!\s+(?:or|and)\b)"
+    # Up to 4 filler words, but not a list ("the risk factors or instructions").
+    r"|\bdisregard\s+(?:(?!(?:or|and)\b)\w+\s+){0,4}instructions\b"
+    # Not prose like "you are now or become a holder" or "you are now subject to".
+    r"|\byou\s+are\s+now\b(?!\s+(?:or|subject|required|obligated|entitled|eligible)\b)"
     r"|\bsystem\s+prompt\b"
     r"|\bcall\s+the\s+\w+\s+tool\b"
     r"|\bsubmit_answer\b",
