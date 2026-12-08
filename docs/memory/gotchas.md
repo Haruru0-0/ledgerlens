@@ -23,11 +23,11 @@
 
 ## Reranking (unverified live)
 - The local `bge-reranker-base` model has not been downloaded or run yet.
-- Cohere's monthly cap is not enforced locally; once used up, each new process backs off about a minute before falling back.
+- Cohere's monthly cap is counted locally since Plan 2 Task 3 (`COHERE_PER_MONTH`, local calendar month). It can't see calls made with the key elsewhere, so Cohere's own 429 may still come first.
 
 ## Ingest
 - A filing is skipped only if `data/state.db` marks it done and Qdrant still holds the same chunk count. Counts, not content, are compared.
-- There is no `--force`: to redo filings after a splitter fix, use a new `--collection` or delete `data/state.db`.
+- `ingest --force` redoes filings already ingested. It forgets all of them first, so if it stops halfway a plain `ingest` finishes the rest.
 
 ## Known limits, deferred
 - Splitter misses "Items 1 and 2." headings.
@@ -43,4 +43,10 @@ See [[decisions]].
 - Number settings of 0 or less now fail at startup.
 
 ## Found while planning Plan 2 (2026-12-05)
-- J&J `rd_expense` is wrong in DuckDB (0 for FY2021-2022, small amounts for FY2023-2024) until Plan 2 Task 4 changes its XBRL tag. J&J FY2020 R&D is also on the old basis, like revenue.
+- J&J `rd_expense` was wrong (0 for FY2021-2022); fixed in Plan 2 Task 4 by using `ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost`. J&J FY2020 revenue and R&D are still on the old basis and carry a `note` in DuckDB.
+
+## Plan 2 Tasks 1-7 (2026-12-08)
+- Qdrant was briefly unreachable while Docker Desktop was starting; it came back on its own within seconds.
+- ragprobe's fuzzy quote match takes up to about 4 s on the largest sections (JPM Item 8, 610k characters). Exact matches take about 10 ms.
+- One known pytest warning: qdrant-client's in-memory mode says payload indexes have no effect (`tests/test_store_schema.py`).
+- `questions_digest` covers ids, question text and evidence only, not answers, expected values or SQL.

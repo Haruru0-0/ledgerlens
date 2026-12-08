@@ -19,3 +19,18 @@ Task 11 (real data run) is done (2026-12-05): 50 filings downloaded and embedded
 | 10 | Resumable ingest (`ingest.py`) and `ledgerlens` CLI (`cli.py`): download, load-numbers, ingest, search | done, reviewed after 1 fix (4a36202); run on real data |
 
 Remaining tasks: see [[roadmap]].
+
+## Plan 2 (`docs/tiered-powers/plans/2026-12-05-ledgerlens-p2-test-set-and-baseline.md`)
+
+Merged into `main` and pushed on 2026-12-08 (Tasks 1-4 at fe6fbb5, Tasks 5-7 at eae7185). Every task reviewed; both whole-branch reviews passed.
+
+| Task | What | State |
+|---|---|---|
+| 1 | `ingest --force` | done, reviewed |
+| 2 | `QdrantStore.check_schema`, `CollectionMismatch`: wrong vectors refused before anything is written | done, reviewed; integration tests 23 passed |
+| 3 | Cohere monthly cap (`COHERE_PER_MONTH`, default 1000), `MonthlyQuotaExceeded` | done, reviewed |
+| 4 | J&J R&D tag fixed; `note` column in DuckDB `facts` (JNJ FY2020 revenue and R&D); database reloaded, 400 rows | done, reviewed |
+| 5 | `ragprobe` package, question file | done, reviewed after 1 fix round |
+| 6 | Quote finding and retrieval metrics | done, reviewed; 350 real quotes all found exactly |
+| 7 | Runs, results table, run comparison | done, reviewed |
+| 8-11 | LedgerLens evaluation commands, question drafting, owner review, baseline | not started |

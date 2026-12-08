@@ -27,3 +27,11 @@ Risks that follow from these: [[gotchas]].
 - The assistant drafts all ~100 test questions; the owner checks each one.
 - If Cohere's cap is reached in an evaluation, that setup stops; no reranker switch inside a run.
 - Retrieval baseline: dense, hybrid, hybrid + Cohere, hybrid + local reranker.
+
+## Made while building Plan 2 (2026-12-08)
+- A `note` goes only on a figure that has a value.
+- `ragprobe` uses argparse, not typer, to keep its dependencies to pydantic and the standard library.
+- The question digest covers ids, question text and gold evidence: what retrieval runs score.
+- Question files are split on "
+" only and read as `utf-8-sig`, so quotes keep Unicode line breaks and PowerShell files load.
+- Empty evidence groups are rejected: they would silently cap recall.

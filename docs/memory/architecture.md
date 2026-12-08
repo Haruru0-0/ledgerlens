@@ -14,6 +14,16 @@ SEC XBRL facts → `numbers/facts.py` → DuckDB.
 - `models.py`: `FilingRecord`, `Section`, `Chunk`, `Filters`, `SearchHit`, `fiscal_year_of`
 - `cache.py` + `ratelimit.py`: disk cache and rate limits for free API tiers
 
+## Evaluation package (Plan 2, Tasks 5-7)
+
+`packages/ragprobe/` is a separate uv workspace member: it depends only on pydantic and never imports `ledgerlens`.
+- `questions.py`: question file (JSONL), checks per question type, `questions_digest` (ids, question text, gold evidence)
+- `evidence.py`: finds gold quotes in section text (normalised exact match, fuzzy fallback) and turns them into character spans
+- `metrics.py`: relevance (40+ characters of overlap), recall@5, recall@10, reciprocal rank
+- `runs.py` + `__main__.py`: retrieval runs, saved results, Markdown table, `python -m ragprobe compare`
+
+Not built yet: `src/ledgerlens/evaluation/` (Plan 2 Tasks 8-9), which connects LedgerLens to ragprobe.
+
 ## Planned later
 
-LangGraph agent, evaluation package (working name `ragprobe`), FastAPI, Streamlit, Langfuse.
+LangGraph agent, FastAPI, Streamlit, Langfuse.
