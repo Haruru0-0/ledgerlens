@@ -35,3 +35,4 @@ Risks that follow from these: [[gotchas]].
 - Question files are split on "
 " only and read as `utf-8-sig`, so quotes keep Unicode line breaks and PowerShell files load.
 - Empty evidence groups are rejected: they would silently cap recall.
+- `baseline*.md` is rebuilt from all saved setup files in the results folder that used the same questions, so re-running one setup after a quota stop keeps the other rows.

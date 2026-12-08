@@ -33,4 +33,6 @@ Merged into `main` and pushed on 2026-12-08 (Tasks 1-4 at fe6fbb5, Tasks 5-7 at 
 | 5 | `ragprobe` package, question file | done, reviewed after 1 fix round |
 | 6 | Quote finding and retrieval metrics | done, reviewed; 350 real quotes all found exactly |
 | 7 | Runs, results table, run comparison | done, reviewed |
-| 8-11 | LedgerLens evaluation commands, question drafting, owner review, baseline | not started |
+| 8 | `questions check/review/approve`: quotes and numbers checked against filings and DuckDB; `eval/review.md` sheet | done, reviewed |
+| 9 | `eval-retrieval`: four setups, quota stops skip a setup, results table | done, reviewed; final review fixes in 8caacf4 |
+| 10-11 | Question drafting, owner review, baseline | not started |

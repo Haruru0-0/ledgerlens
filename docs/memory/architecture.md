@@ -22,7 +22,11 @@ SEC XBRL facts → `numbers/facts.py` → DuckDB.
 - `metrics.py`: relevance (40+ characters of overlap), recall@5, recall@10, reciprocal rank
 - `runs.py` + `__main__.py`: retrieval runs, saved results, Markdown table, `python -m ragprobe compare`
 
-Not built yet: `src/ledgerlens/evaluation/` (Plan 2 Tasks 8-9), which connects LedgerLens to ragprobe.
+`src/ledgerlens/evaluation/` (Plan 2 Tasks 8-9) connects LedgerLens to ragprobe:
+- `corpus.py`: `Corpus` (section text from the saved filings), `StaleIndex`, `retrieval_function` (wraps a `Retriever` for ragprobe)
+- `checks.py`: `check_questions` (quotes, numbers against DuckDB) and `review_sheet`
+- `cli.py`: `ledgerlens questions check|review|approve` and `ledgerlens eval-retrieval` (setups dense, hybrid, hybrid-cohere, hybrid-local; JSON per setup plus `baseline*.md` in `eval/results`, built from every saved setup file with the same questions digest)
+- `src/ledgerlens/cli_common.py`: settings, cache, Qdrant-error, fail and `require_manifest` helpers shared by both CLI files (moved out of `cli.py` to avoid an import cycle)
 
 ## Planned later
 
