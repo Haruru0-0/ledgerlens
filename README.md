@@ -115,10 +115,20 @@ Four questions are missed by every setup. Reading what was retrieved instead:
 One more, **text-002** (Apple's supplier regions, 2021), is missed by plain hybrid, which returns
 neighbouring risk-factor paragraphs about single-source suppliers; Cohere ranks the right one.
 The common cause is vocabulary: the test questions were written not to reuse the filing's words.
-Query rewriting in the agent (Plan 3) is the planned answer.
+Query rewriting in the agent (Plan 3) is the answer; see the dev run in `eval/agent/dev-run.md`.
 
 While building the baseline, hybrid search turned out not to be repeatable: Qdrant's own fusion put
 tied results in a different order on each run. Fusion now runs in Python with a fixed tie rule.
+
+## Agent
+
+`ledgerlens ask` runs a LangGraph agent with four tools: `search_reports` (hybrid search with company,
+year and Item filters), `query_financials` (read-only SQL on the DuckDB figures), `list_metrics` and
+`calculate`. It rewrites a search that finds nothing (up to `AGENT_MAX_REWRITES`, default 2) and ends
+with a checked answer: every number in a claim must appear in the sources it cites, and claims that
+do not are removed. Default model `gemini-3.5-flash-lite` on the free tier (10 a minute, 250 a day).
+First look at 30 dev questions, read by hand: [eval/agent/dev-run.md](eval/agent/dev-run.md).
+It answered 26 of 30; 3 ended as incomplete, which is the first thing to fix. Scores come in Plan 4.
 
 ## Free tiers
 
