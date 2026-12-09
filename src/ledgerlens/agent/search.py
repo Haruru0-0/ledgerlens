@@ -23,7 +23,9 @@ _ALIASES: dict[str, list[str]] = {
 }
 # A name part shorter than this ("a", "j") matches only if it is the whole name.
 _MIN_PARTIAL = 3
-_ITEM = re.compile(r"^\d{1,2}[A-C]?$")
+# The Item number at the start, with an optional letter, before any title:
+# "1A", "1A Risk Factors", "7. MD&A", "1 A". Not "1D", "123" or "1 Business" as 1B.
+_ITEM = re.compile(r"^(?P<number>\d{1,2})(?:\s?(?P<letter>[A-C]))?(?!\w)", re.IGNORECASE)
 
 
 class ToolInputError(ValueError):
@@ -130,7 +132,11 @@ class SearchTool:
         }
         if len(found) == 1:
             return found.pop()
-        reason = "matches more than one company" if found else "is not a company in scope"
+        reason = (
+            "matches more than one company. Give one company per entry"
+            if found
+            else "is not a company in scope"
+        )
         choices = ", ".join(f"{c.ticker} ({c.name})" for c in self.companies)
         raise ToolInputError(f"{raw!r} {reason}. Use one of: {choices}.")
 
@@ -184,13 +190,13 @@ def _matches(words: list[str], name: str) -> bool:
 
 
 def _item(raw: str) -> str:
-    text = re.sub(r"^item\b", "", raw.strip(), flags=re.IGNORECASE).strip().rstrip(".")
-    text = text.replace(" ", "").upper()
-    if not _ITEM.match(text):
+    text = re.sub(r"^item\s*", "", raw.strip(), flags=re.IGNORECASE)
+    m = _ITEM.match(text)
+    if not m or int(m.group("number")) == 0:
         raise ToolInputError(
             f"{raw!r} is not a 10-K Item. Use a number with an optional letter, like 7 or 1A."
         )
-    return f"{int(text.rstrip('ABC'))}{text[-1] if text[-1].isalpha() else ''}"
+    return f"{int(m.group('number'))}{(m.group('letter') or '').upper()}"
 
 
 def _dedupe[T](values: list[T]) -> list[T]:

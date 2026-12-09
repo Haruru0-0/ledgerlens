@@ -157,10 +157,31 @@ def test_item(raw, items):
     assert tool().resolve_filters(None, None, raw).items == items
 
 
-@pytest.mark.parametrize("raw", ["1D", "Risk Factors", "123", "item"])
+@pytest.mark.parametrize(
+    ("raw", "items"),
+    [
+        ("Item 1A Risk Factors", ["1A"]),
+        ("1A Risk Factors", ["1A"]),
+        ("Item 1A. Risk Factors", ["1A"]),
+        ("Item 7 - Management's Discussion", ["7"]),
+        ("Item 1 Business", ["1"]),
+        ("item7", ["7"]),
+        ("1 A", ["1A"]),
+    ],
+)
+def test_item_with_its_title(raw, items):
+    assert tool().resolve_filters(None, None, raw).items == items
+
+
+@pytest.mark.parametrize("raw", ["1D", "Risk Factors", "123", "item", "0", "Item 00", "1AB"])
 def test_bad_item(raw):
     with pytest.raises(ToolInputError, match="Item"):
         tool().resolve_filters(None, None, raw)
+
+
+def test_two_companies_in_one_entry_says_one_per_entry():
+    with pytest.raises(ToolInputError, match="Give one company per entry"):
+        tickers("Apple and Microsoft")
 
 
 def test_empty_lists_mean_no_filter():
