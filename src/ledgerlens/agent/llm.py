@@ -135,11 +135,15 @@ class GeminiLLM:
         if hit is not None:
             return LLMResponse.model_validate(hit).model_copy(update={"cached": True})
         response = _from_gemini(self._request(request), message_index=len(request.messages))
-        self.cache.set(_CACHE_NAMESPACE, key, response.model_dump(mode="json"))
+        message = response.message
+        # A reply with nothing to use (no candidates, a malformed call, a passing safety
+        # stop) is not kept: the same request asked again gets a fresh try.
+        if message.text or message.tool_calls:
+            self.cache.set(_CACHE_NAMESPACE, key, response.model_dump(mode="json"))
         return response
 
     def _request(self, request: LLMRequest) -> types.GenerateContentResponse:
-        contents = [_to_content(m) for m in request.messages]
+        contents = _merge_turns([_to_content(m) for m in request.messages])
         config = _config(request, self.max_output_tokens)
 
         def call() -> types.GenerateContentResponse:
@@ -194,6 +198,23 @@ def _config(request: LLMRequest, max_output_tokens: int) -> types.GenerateConten
         tool_config=tool_config,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+
+
+def _merge_turns(contents: list[types.Content]) -> list[types.Content]:
+    """Join neighbouring contents of the same role into one, parts in order.
+
+    The loop can send two user turns in a row (tool results, then the final-call
+    message; or the question, then a nudge). Gemini expects the roles to alternate.
+    """
+    merged: list[types.Content] = []
+    for content in contents:
+        if merged and merged[-1].role == content.role:
+            last = merged[-1]
+            parts = [*(last.parts or []), *(content.parts or [])]
+            merged[-1] = types.Content(role=last.role, parts=parts)
+        else:
+            merged.append(content)
+    return merged
 
 
 def _to_content(message: Message) -> types.Content:

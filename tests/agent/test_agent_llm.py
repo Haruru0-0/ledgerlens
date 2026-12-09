@@ -305,6 +305,88 @@ def test_a_failed_request_is_not_cached(tmp_path: Path) -> None:
     assert model.generate(request()).cached is False
 
 
+def empty_response() -> types.GenerateContentResponse:
+    return types.GenerateContentResponse(candidates=[])
+
+
+def thought_only_response() -> types.GenerateContentResponse:
+    content = types.Content(role="model", parts=[types.Part(text="Hmm.", thought=True)])
+    return response_of(content)
+
+
+@pytest.mark.parametrize("reply", [empty_response, thought_only_response])
+def test_a_reply_with_no_text_and_no_calls_is_not_cached(
+    tmp_path: Path, reply: Callable[[], types.GenerateContentResponse]
+) -> None:
+    fc = FakeClient()
+    fc.models.script = [reply(), None]
+    model = make_llm(fc, tmp_path)
+    first = model.generate(request())
+    assert first.message.text is None and first.message.tool_calls == []
+    second = model.generate(request())
+    assert second.cached is False
+    assert second.message.tool_calls
+    assert len(fc.calls) == 2
+    assert model.generate(request()).cached is True
+
+
+def test_a_text_reply_is_cached(tmp_path: Path) -> None:
+    fc = FakeClient()
+    text_reply = types.Content(role="model", parts=[types.Part(text="Two.")])
+    fc.models.script = [response_of(text_reply)]
+    model = make_llm(fc, tmp_path)
+    model.generate(request())
+    assert model.generate(request()).cached is True
+    assert len(fc.calls) == 1
+
+
+def test_adjacent_user_turns_are_merged(tmp_path: Path) -> None:
+    fc = FakeClient()
+    model = make_llm(fc, tmp_path)
+    first = model.generate(request())
+    call = first.message.tool_calls[0]
+    forced = LLMRequest(
+        system="You are careful.",
+        messages=[
+            Message(role="user", text="What is 1+1?"),
+            first.message,
+            Message(
+                role="tool",
+                tool_results=[ToolResult(call_id=call.id, name=call.name, content={"value": 2})],
+            ),
+            Message(role="user", text="Answer now."),
+        ],
+        tools=[SUBMIT],
+    )
+    model.generate(forced)
+    contents = fc.calls[1]["contents"]
+    assert [c.role for c in contents] == ["user", "model", "user"]
+    assert contents[1] == call_content()
+    assert contents[2] == types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id="call-1-0", name="calculate", response={"value": 2}
+                )
+            ),
+            types.Part(text="Answer now."),
+        ],
+    )
+
+
+def test_a_nudge_after_the_question_is_one_user_turn(tmp_path: Path) -> None:
+    fc = FakeClient()
+    nudged = LLMRequest(
+        system="s",
+        messages=[Message(role="user", text="q"), Message(role="user", text="Use a tool.")],
+    )
+    make_llm(fc, tmp_path).generate(nudged)
+    assert fc.calls[0]["contents"] == [
+        types.Content(role="user", parts=[types.Part(text="q"), types.Part(text="Use a tool.")])
+    ]
+
+
 def test_from_settings_needs_a_key(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="GEMINI_API_KEY is not set"):
         GeminiLLM.from_settings(
