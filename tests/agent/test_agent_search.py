@@ -32,8 +32,67 @@ class FakeRetriever:
         return self.hits[:k]
 
 
-def tool(retriever: Any = None) -> SearchTool:
-    return SearchTool(retriever or FakeRetriever(), COMPANIES, YEARS, k=4, candidates=25)
+def tool(retriever: Any = None, max_rewrites: int = 2) -> SearchTool:
+    return SearchTool(
+        retriever or FakeRetriever(),
+        COMPANIES,
+        YEARS,
+        k=4,
+        candidates=25,
+        max_rewrites=max_rewrites,
+    )
+
+
+SAME = "Same search as before. Use different words, or answer with what you have."
+
+
+def test_rephrased_search_is_a_rewrite():
+    t = tool()
+    first = t.search("busiest quarter", ["apple"])
+    assert first.rewrite is False and t.rewrites == 0
+    second = t.search("seasonality net sales", ["apple"])
+    assert second.rewrite is True and t.rewrites == 1
+
+
+def test_rewrites_are_capped_per_filter_set():
+    retriever = FakeRetriever()
+    t = tool(retriever, max_rewrites=2)
+    t.search("one", ["apple"])
+    t.search("two", ["apple"])
+    assert t.search("three", ["apple"]).rewrite is True
+    with pytest.raises(ToolInputError) as e:
+        t.search("four", ["apple"])
+    assert str(e.value) == (
+        "No more rephrased searches for these filters (limit 2). Answer with what you have."
+    )
+    assert t.rewrites == 2 and len(retriever.calls) == 3
+
+
+def test_other_filters_are_not_a_rewrite():
+    t = tool()
+    t.search("busiest quarter", ["apple"])
+    assert t.search("busiest quarter", ["microsoft"]).rewrite is False
+    assert t.search("seasonality", None, [2023]).rewrite is False
+    assert t.rewrites == 0
+
+
+def test_identical_search_does_not_call_the_retriever_again():
+    retriever = FakeRetriever()
+    t = tool(retriever)
+    first = t.search("Busiest  Quarter", ["apple"])
+    again = t.search(" busiest quarter ", ["AAPL"])
+    assert len(retriever.calls) == 1
+    assert [h.chunk.id for h in again.hits] == [h.chunk.id for h in first.hits]
+    assert again.note == SAME and again.rewrite is False and t.rewrites == 0
+
+
+def test_no_rewrites_allowed():
+    retriever = FakeRetriever()
+    t = tool(retriever, max_rewrites=0)
+    t.search("busiest quarter", ["apple"])
+    with pytest.raises(ToolInputError, match="limit 0"):
+        t.search("seasonality net sales", ["apple"])
+    assert len(retriever.calls) == 1 and t.rewrites == 0
 
 
 def tickers(*names: str) -> list[str] | None:

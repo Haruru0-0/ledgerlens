@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from ledgerlens.agent.calc import CalcError, evaluate
 from ledgerlens.agent.evidence import EvidenceStore, document_block
 from ledgerlens.agent.llm import ToolCall, ToolResult, ToolSpec
-from ledgerlens.agent.search import SearchOutcome, SearchTool, ToolInputError
+from ledgerlens.agent.search import SAME_SEARCH_NOTE, SearchOutcome, SearchTool, ToolInputError
 from ledgerlens.agent.sql import SqlError, catalog, run_select
 
 SUBMIT_ANSWER = "submit_answer"
@@ -266,7 +266,10 @@ class Toolbox:
     def _search(self, args: _SearchArgs) -> dict[str, Any]:
         outcome = self.search.search(args.query, args.companies, args.years, args.item)
         if not outcome.hits:
-            return {"results": [], "note": NO_HITS_NOTE}
+            note = NO_HITS_NOTE
+            if outcome.note == SAME_SEARCH_NOTE:
+                note = f"{NO_HITS_NOTE} {SAME_SEARCH_NOTE}"
+            return {"results": [], "note": note, "rewrite": outcome.rewrite}
         results = []
         flagged = False
         listed: set[str] = set()
@@ -288,7 +291,10 @@ class Toolbox:
                     "document": document_block(source),
                 }
             )
-        content: dict[str, Any] = {"results": results, "note": _filters_note(outcome)}
+        note = _filters_note(outcome)
+        if outcome.note == SAME_SEARCH_NOTE:
+            note = f"{note} {SAME_SEARCH_NOTE}"
+        content: dict[str, Any] = {"results": results, "note": note, "rewrite": outcome.rewrite}
         if flagged:
             content["warning"] = FLAGGED_WARNING
         return content

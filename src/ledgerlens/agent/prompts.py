@@ -11,10 +11,17 @@ def system_prompt(
 ) -> str:
     """The rules the agent works by, for the companies and fiscal years in scope.
 
-    `max_rewrites` is for the query-rewrite rule, which is not part of the prompt yet.
+    The query-rewrite rule is included only when `max_rewrites` is above 0.
     """
     listed = "\n".join(f"- {c.name} ({c.ticker})" for c in companies)
     first, last = years[0], years[-1]
+    rewrite = ""
+    if max_rewrites > 0:
+        rewrite = (
+            "12. If no passage answers the question, search again with different words, "
+            "the way a 10-K would say it: formal accounting or business terms, or the name "
+            f"of the line item. Do this at most {max_rewrites} times.\n"
+        )
     return f"""\
 You answer questions about the 10-K annual reports of these companies, for fiscal \
 years {first}-{last}:
@@ -38,4 +45,4 @@ you could not find, go in gaps. A gap holds no figures.
 on (S1, Q1, C1, ...). A calculation is cited with the figures it used.
 11. You have at most {max_steps} steps of tool calls, up to a few calls per step. \
 Then you must answer with what you have.
-"""
+{rewrite}"""

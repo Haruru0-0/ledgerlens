@@ -262,6 +262,7 @@ class Agent:
             input_tokens=state["input_tokens"],
             output_tokens=state["output_tokens"],
             seconds=seconds,
+            rewrites=toolbox.search.rewrites,
         )
 
 
@@ -286,6 +287,7 @@ def build_agent(s: Settings, cache: DiskCache, *, rerank_fallback: bool = True) 
             years,
             k=s.agent_search_k,
             candidates=s.agent_search_candidates,
+            max_rewrites=s.agent_max_rewrites,
         )
         return Toolbox(search, db_path, row_limit=s.sql_row_limit, timeout_s=s.sql_timeout_s)
 

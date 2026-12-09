@@ -7,6 +7,7 @@ ambiguous raises `ToolInputError`, whose message goes back to the model so it ca
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Company, Settings
@@ -34,6 +35,10 @@ class SearchOutcome:
     hits: list[SearchHit]
     filters: Filters
     note: str | None = None
+    rewrite: bool = False
+
+
+SAME_SEARCH_NOTE = "Same search as before. Use different words, or answer with what you have."
 
 
 class SearchTool:
@@ -47,12 +52,18 @@ class SearchTool:
         *,
         k: int,
         candidates: int,
+        max_rewrites: int,
     ) -> None:
         self.retriever = retriever
         self.companies = companies
         self.years = years
         self.k = k
         self.candidates = candidates
+        self.max_rewrites = max_rewrites
+        self.rewrites = 0  # rephrased searches that ran, over this question
+        # Per filter set: the searches made (query -> hits) and how many were rewrites.
+        self._seen: dict[tuple[tuple[Any, ...], ...], dict[str, list[SearchHit]]] = {}
+        self._rewrites_by_filters: dict[tuple[tuple[Any, ...], ...], int] = {}
         self._names = {c.ticker: c.name for c in companies}
 
     def resolve_filters(
@@ -77,11 +88,30 @@ class SearchTool:
         if not query:
             raise ToolInputError("The search query is empty. Say what to look for.")
         filters = self.resolve_filters(companies, years, item)
+        key = (
+            tuple(filters.tickers or ()),
+            tuple(filters.years or ()),
+            tuple(filters.items or ()),
+        )
+        normal = " ".join(query.lower().split())
+        earlier = self._seen.setdefault(key, {})
+        if normal in earlier:
+            return SearchOutcome(hits=earlier[normal], filters=filters, note=SAME_SEARCH_NOTE)
+        rewrite = bool(earlier)
+        if rewrite and self._rewrites_by_filters.get(key, 0) >= self.max_rewrites:
+            raise ToolInputError(
+                "No more rephrased searches for these filters "
+                f"(limit {self.max_rewrites}). Answer with what you have."
+            )
         hits = self.retriever.search(query, filters, k=self.k, candidates=self.candidates)
+        earlier[normal] = hits
+        if rewrite:
+            self._rewrites_by_filters[key] = self._rewrites_by_filters.get(key, 0) + 1
+            self.rewrites += 1
         note = None
         if not hits:
             note = "No passages matched. Try other words or fewer filters."
-        return SearchOutcome(hits=hits, filters=filters, note=note)
+        return SearchOutcome(hits=hits, filters=filters, note=note, rewrite=rewrite)
 
     def company_name(self, ticker: str) -> str:
         """The company's name, or `ticker` itself if it is not in scope."""

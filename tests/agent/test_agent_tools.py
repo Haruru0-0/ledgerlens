@@ -38,7 +38,9 @@ class FakeRetriever:
 
 
 def toolbox(facts_db: Path, retriever: Any = None) -> Toolbox:
-    search = SearchTool(retriever or FakeRetriever(), COMPANIES, YEARS, k=4, candidates=25)
+    search = SearchTool(
+        retriever or FakeRetriever(), COMPANIES, YEARS, k=4, candidates=25, max_rewrites=2
+    )
     return Toolbox(search, facts_db, row_limit=50, timeout_s=5.0)
 
 
@@ -86,7 +88,7 @@ def test_specs_are_plain_object_schemas(facts_db):
 
 def test_new_evidence_store_per_toolbox(facts_db):
     retriever = FakeRetriever()
-    search = SearchTool(retriever, COMPANIES, YEARS, k=4, candidates=25)
+    search = SearchTool(retriever, COMPANIES, YEARS, k=4, candidates=25, max_rewrites=2)
     a = Toolbox(search, facts_db, row_limit=5, timeout_s=1.0)
     b = Toolbox(search, facts_db, row_limit=5, timeout_s=1.0)
     assert a.search is search and a.evidence is not b.evidence
@@ -126,7 +128,11 @@ def test_search_warns_only_when_a_chunk_is_flagged(facts_db):
 def test_search_with_no_hits(facts_db):
     box = toolbox(facts_db, FakeRetriever([]))
     content = box.run(call("search_reports", query="revenue")).content
-    assert content == {"results": [], "note": "No passages matched these filters."}
+    assert content == {
+        "results": [],
+        "note": "No passages matched these filters.",
+        "rewrite": False,
+    }
 
 
 def test_search_lists_a_repeated_chunk_once(facts_db):
@@ -323,3 +329,19 @@ def test_spec_properties_match_the_argument_models(facts_db):
 
     for spec in toolbox(facts_db).specs:
         assert set(spec.parameters["properties"]) == set(_ARG_MODELS[spec.name].model_fields)
+
+
+def test_search_marks_rewrites_and_repeats(facts_db):
+    box = toolbox(facts_db)
+    first = box.run(call("search_reports", 1, query="busiest quarter"))
+    second = box.run(call("search_reports", 2, query="seasonality net sales"))
+    again = box.run(call("search_reports", 3, query="Seasonality  net sales"))
+    assert first.content["rewrite"] is False and second.content["rewrite"] is True
+    assert again.content["rewrite"] is False
+    assert "Same search as before" in again.content["note"]
+    assert [r["id"] for r in again.content["results"]] == [
+        r["id"] for r in second.content["results"]
+    ]
+    box.run(call("search_reports", 4, query="third words"))
+    refused = box.run(call("search_reports", 5, query="fourth words"))
+    assert "No more rephrased searches" in refused.content["error"]

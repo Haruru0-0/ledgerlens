@@ -56,7 +56,7 @@ def toolbox_factory(facts_db: Path, hits: list[SearchHit] | None = None) -> Call
     retriever: Any = FakeRetriever(hits)
 
     def make() -> Toolbox:
-        search = SearchTool(retriever, COMPANIES, YEARS, k=4, candidates=25)
+        search = SearchTool(retriever, COMPANIES, YEARS, k=4, candidates=25, max_rewrites=2)
         return Toolbox(search, facts_db, row_limit=50, timeout_s=5.0)
 
     return make
@@ -389,6 +389,28 @@ def test_system_prompt_states_the_rules():
     assert "5 steps" in system_prompt(COMPANIES, YEARS, max_steps=5, max_rewrites=2)
     assert NUDGE == "Reply only by calling submit_answer with your claims and their source ids."
     assert FINAL_CALL == "You have used all your steps. Call submit_answer now with what you have."
+
+
+def test_rewrite_prompt_only_when_allowed():
+    on = system_prompt(COMPANIES, YEARS, max_steps=8, max_rewrites=2).lower()
+    off = system_prompt(COMPANIES, YEARS, max_steps=8, max_rewrites=0).lower()
+    assert "different words" in on and "at most 2 times" in on
+    assert "different words" not in off
+    for word in ["busiest", "quarter", "write down", "impairment"]:
+        assert word not in on
+
+
+def test_rewrites_are_counted(scripted_llm, facts_db):
+    llm = scripted_llm(
+        [
+            calls(("search_reports", {"query": "busiest quarter"}), turn=1),
+            calls(("search_reports", {"query": "seasonality net sales"}), turn=2),
+            submit(("Revenue grew 8%.", ["S1"])),
+        ]
+    )
+    result = agent(llm, facts_db).ask("When is Apple busiest?")
+    assert result.rewrites == 1
+    assert result.steps[1].results[0].content["note"].startswith("Cite passages")
 
 
 def test_no_langchain_imports():
