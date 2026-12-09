@@ -78,3 +78,12 @@ def require_manifest(s: Settings) -> list[FilingRecord]:
 def fail(message: str, code: int) -> NoReturn:
     typer.echo(message, err=True)
     raise typer.Exit(code)
+
+
+def quota_message(s: Settings) -> str:
+    """What to tell the owner when the daily limit of the agent model is used up."""
+    return (
+        f"The daily limit for {s.agent_model} is used up (AGENT_PER_DAY={s.agent_per_day} here, "
+        "or Google's own cap). It resets at midnight Pacific time. Finished calls are cached, "
+        "so asking again costs nothing for them."
+    )

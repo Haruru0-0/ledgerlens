@@ -28,7 +28,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Docker.
 | --- | --- |
 | `SEC_USER_AGENT` | `download` and `load-numbers`: your name and email, which SEC requires |
 | `COHERE_API_KEY` | optional: Cohere reranking |
-| `GEMINI_API_KEY` | only with `EMBED_PROVIDER=gemini` (and later for the language model) |
+| `GEMINI_API_KEY` | `ask` (the language model), and `EMBED_PROVIDER=gemini` |
 
 ## Commands
 
@@ -37,10 +37,12 @@ uv run ledgerlens download       # fetch the 10-K filings
 uv run ledgerlens load-numbers   # load XBRL figures into DuckDB
 uv run ledgerlens ingest         # chunk, embed and store; safe to run again
 uv run ledgerlens search "supply chain risks" --ticker AAPL --year 2023
+uv run ledgerlens ask "What was Apple's revenue in 2023?"   # answer with checked claims
 uv run ledgerlens questions check    # check test questions against the filings and DuckDB
 uv run ledgerlens eval-retrieval     # measure retrieval for four setups
 ```
 
+`ask` also takes `--show-steps` (each step and the removed claims), `--json` and `--collection`.
 `search` also takes `--item`, `-k`, `--mode hybrid|dense` and `--rerank none|cohere|local|auto`.
 The default, `auto`, uses Cohere when a key is set and the local reranker otherwise or as a
 fallback. The local reranker downloads its model (about 1 GB) the first time it is used.
