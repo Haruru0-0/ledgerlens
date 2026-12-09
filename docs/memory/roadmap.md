@@ -8,7 +8,7 @@
 ## Later plans (not written yet)
 
 - Plan 2: test set, evaluation package, retrieval baseline. done (2026-12-08); baseline in README
-- Plan 3: LangGraph agent and tools. done on branch plan3-agent (Tasks 1-11 done; all 12 tasks done, dev run written up in `eval/agent/dev-run.md`; not merged. Next: fix incomplete runs (empty model reply ends the run), then Plan 4 (waits for the owner to confirm Gemini limits))
+- Plan 3: LangGraph agent and tools. done on branch plan3-agent (all 12 tasks done; dev run written up in `eval/agent/dev-run.md`; not merged. Incomplete runs fixed (9a20e98). Next: Plan 4)
 - Plan 4: full evaluation and ablation table
 - Plan 5: API, UI, tracing, data snapshot, CI eval replay
 

@@ -57,11 +57,11 @@ See [[decisions]].
 
 ## Plan 3 (2026-12-09)
 - The agent loop can send two user turns in a row to Gemini; not tried live. Check in the Task 12 run (fix: put the nudge in the same message).
-- Bad `submit_answer` arguments end a run as "incomplete" instead of letting the model retry.
+- A bad `submit_answer` is sent back once per step (fixed 9a20e98); on the forced last turn it still ends as incomplete.
 - Open `numbers.duckdb` only through `agent.sql`; a second connection with other settings fails.
 - `uv` is not on PATH here: add `$LOCALAPPDATA/Microsoft/WinGet/Links` and set `PYTHONIOENCODING=utf-8`.
 - `ask`: a persistent 429 still says the daily limit is reached, and `--json` ignores `--show-steps`.
 - `tests/agent/test_agent_sql.py::test_huge_list_cell_is_cut_fast` is a timing test that can fail under load; it passes alone.
 - Claim check: a cited calculation must use numbers from its cited sources, but a made-up whole number up to 12 can still act as a multiplier, and free constants can be combined into any number (listed in `answer.py` Known limits). It may also drop true claims (e.g. 0.441 vs "44.1%"); count removed claims in the Task 12 run.
-- Dev run: 3 of 30 ended "incomplete" (text-022, multi-006, multi-010) without hitting the step cap, most likely a model reply with no tool call and no text. The loop ends the run instead of asking again, and says "within 8 steps".
+- Dev run: the model sometimes writes `submit_answer` claims as plain strings without source ids; fixed by returning an error and letting it retry.
 - Dev run: text-013's honest 12.8% claim was removed by the strict calculation rule (figure from a cited chunk not matched). Look in Plan 4.
