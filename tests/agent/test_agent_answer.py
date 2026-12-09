@@ -149,12 +149,93 @@ def test_calculation_percent_input_matches_fraction_source() -> None:
     assert _check("Gross margin was about $169.0 billion.", ["Q1", "C1"], store).supported
 
 
-def test_calculation_with_only_unit_constants_is_removed() -> None:
+def test_calculation_with_made_up_small_numbers_is_removed() -> None:
     store = _aapl_2023()
     store.add_calc("(50 - 40) / 40 * 100", 25.0)
     checked = _check("Revenue grew 25%.", ["Q1", "C1"], store)
     assert not checked.supported
+    assert checked.problem == "calculation C1 uses figures not in its cited sources: 50, 40"
+
+
+def test_calculation_of_only_constants_is_removed() -> None:
+    store = _nvda(60_922_000_000.0)
+    store.add_calc("(5 - 3) / 3 * 100", 66.67)
+    checked = _check("Revenue grew 66.7%.", ["Q1", "C1"], store)
+    assert not checked.supported
     assert checked.problem == "calculation C1 uses no figure from its cited sources"
+
+
+def test_calculation_of_matched_small_constants_only_is_removed() -> None:
+    store = EvidenceStore()
+    store.add_sql("SELECT v", SqlResult(columns=["v"], rows=[[4.0], [2.0]], truncated=False))
+    store.add_calc("(4 - 2) / 2 * 100", 100.0)
+    checked = _check("It grew 100%.", ["Q1", "C1"], store)
+    assert not checked.supported
+    assert checked.problem == (
+        "calculation C1 uses no cited figure other than small constants (1-12, 100, 1e3, ...)"
+    )
+
+
+def _nvda(*figures: float) -> EvidenceStore:
+    store = EvidenceStore()
+    rows = [[f] for f in figures]
+    store.add_sql(
+        "SELECT value FROM facts", SqlResult(columns=["value"], rows=rows, truncated=False)
+    )
+    return store
+
+
+def test_remembered_small_figure_is_not_a_constant() -> None:
+    store = _nvda(60_922_000_000.0)  # FY2024 only; FY2023 (27 billion) from memory
+    store.add_calc("(60.922 - 27) / 27 * 100", 125.6)
+    checked = _check("NVIDIA revenue grew 125.6%.", ["Q1", "C1"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C1 uses figures not in its cited sources: 27"
+
+
+def test_made_up_factor_is_removed() -> None:
+    store = _aapl_2023()
+    store.add_calc("383.285 * 25 / 100", 95.82)
+    checked = _check("Operating income was $95.8 billion.", ["Q1", "C1"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C1 uses figures not in its cited sources: 25"
+
+
+def test_small_whole_figures_from_a_chunk_are_kept() -> None:
+    store = EvidenceStore()
+    text = "Revenue was $61 billion, up from $27 billion. Gross margin was 46% in 2024 compared to 43% in 2023."
+    chunk = Chunk(
+        id="n1",
+        accession="0001045810-24-000029",
+        ticker="NVDA",
+        fiscal_year=2024,
+        item="7",
+        title=TITLE,
+        url=URL,
+        text=text,
+        start_char=0,
+        end_char=len(text),
+        strategy="section",
+    )
+    store.add_chunk(SearchHit(chunk=chunk, score=0.9), "NVIDIA")
+    store.add_calc("(61 - 27) / 27 * 100", 125.93)
+    store.add_calc("46 - 43", 3.0)
+    assert _check("Revenue grew 125.9%.", ["S1", "C1"], store).supported
+    assert _check("Gross margin rose 3 points, to 46%.", ["S1", "C2"], store).supported
+
+
+def test_small_whole_figures_rounded_from_sql_are_kept() -> None:
+    store = _nvda(60_922_000_000.0, 26_974_000_000.0)
+    store.add_calc("(61 - 27) / 27 * 100", 125.93)
+    assert _check("NVIDIA revenue grew 125.9%.", ["Q1", "C1"], store).supported
+
+
+def test_cagr_expression_is_kept() -> None:
+    store = EvidenceStore()
+    rows = [[383_285.0], [274_515.0]]
+    store.add_sql("SELECT v", SqlResult(columns=["v"], rows=rows, truncated=False))
+    store.add_calc("((383285/274515)**(1/3) - 1)*100", 11.77)
+    assert _check("Revenue grew 11.8% a year.", ["Q1", "C1"], store).supported
 
 
 @pytest.mark.parametrize("unit", ["100", "1e3", "1e6", "1e9", "1e12", "1000000", "2", "12"])
@@ -165,7 +246,7 @@ def test_unit_constants_need_no_source(unit: str) -> None:
     assert _check("Revenue was $383.3 billion.", ["Q1", "C1"], store).supported
 
 
-@pytest.mark.parametrize("constant", ["101", "1.5", "0.25", "1e4"])
+@pytest.mark.parametrize("constant", ["101", "1.5", "0.25", "1e4", "13", "25", "50"])
 def test_other_constants_need_a_source(constant: str) -> None:
     store = _aapl_2023()
     store.add_calc(f"383285000000 * {constant}", 383_285_000_000.0 * float(constant))

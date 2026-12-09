@@ -4,9 +4,10 @@ The agent submits its answer as a list of claims, each citing source ids. Every 
 is checked before it is shown: it must cite at least one filing chunk or SQL result
 (a calculation alone is not enough: it must be cited with the figures it used), and
 every number it states must match a number in the sources it cites. A cited
-calculation counts only if every number in its expression, other than a unit constant
-(a whole number up to 100, or 1e3, 1e6, 1e9, 1e12), matches a figure in the claim's
-other cited sources, so a calculation cannot launder remembered numbers. Claims that
+calculation counts only if every number in its expression matches a figure in the
+claim's other cited sources, or else is a free constant (a whole number 1-12, 100,
+1e3, 1e6, 1e9, 1e12), and at least one number that is not a free constant matches;
+so a calculation cannot launder remembered numbers. Claims that
 fail are dropped. This is where "no invented numbers" is enforced.
 
 A claim number matches a source number when the source number, divided by one of
@@ -22,9 +23,11 @@ Known limits:
 - A claim with no numbers ("revenue declined sharply") passes on any valid citation.
 - A chunk with many numbers can match a small claim number by chance ("$400 billion"
   against "400 employees").
-- A unit constant in a calculation is not checked, so a made-up whole number up to
-  100 used as a factor ("* 25 / 100") passes. A calculation must still use at least
-  one cited figure.
+- A free constant in a calculation is not checked, so a made-up whole number up to
+  12 used as a factor ("* 3") passes. A calculation must still use at least one cited
+  figure that is not a free constant.
+- Free constants can be combined into any number ("4 * 100", "(36 * 10 + 5) * 1e9",
+  "2 ** 10 / 10"), so a deliberate expression can still bring in a made-up figure.
 """
 
 import ast
@@ -109,14 +112,13 @@ def _format(number: Number) -> str:
     return f"{number.value:.{number.decimals}f}"
 
 
-# Numbers a calculation may use without a source: unit changes and small counts
-# ("* 100", "/ 1e9", "- 1", "/ 2", "round(x, 1)").
-_UNIT_CONSTANTS = frozenset({1e3, 1e6, 1e9, 1e12})
-_MAX_SMALL_CONSTANT = 100
+# Numbers a calculation may use without a source, when they match no cited figure:
+# unit changes and small counts ("* 100", "/ 1e9", "- 1", "/ 4", "/ 12", "round(x, 1)").
+_FREE_CONSTANTS = frozenset({*(float(n) for n in range(1, 13)), 100.0, 1e3, 1e6, 1e9, 1e12})
 
 
-def _is_unit_constant(value: float) -> bool:
-    return (value.is_integer() and value <= _MAX_SMALL_CONSTANT) or value in _UNIT_CONSTANTS
+def _is_free_constant(value: float) -> bool:
+    return value in _FREE_CONSTANTS
 
 
 def _literal(node: ast.Constant, value: float, expression: str) -> Number:
@@ -148,15 +150,37 @@ def _inputs(source: CalcSource) -> list[Number] | None:
     return [_literal(node, value, source.expression) for node, value in constants]
 
 
-def _ungrounded(
-    known: list[ChunkSource | SqlSource | CalcSource],
-) -> tuple[CalcSource, list[Number]] | None:
-    """The first cited calculation not worked out from the claim's other cited figures.
+def _calc_problem(calc: CalcSource, values: list[float]) -> str | None:
+    """Why `calc` is not worked out from `values`, or None if it is.
 
-    Each number in a calculation, other than a unit constant, must match (like a
-    claim number) a figure in a cited chunk or SQL result, or the value of another
-    cited calculation that is itself grounded. Returns the calculation and the numbers
-    that matched nothing (empty if it used no cited figure at all).
+    Every number in the expression must match one of `values` (like a claim number);
+    one that matches nothing passes only if it is a free constant. At least one number
+    outside the free constants must match, so a calculation of constants alone fails.
+    """
+    inputs = _inputs(calc)
+    if inputs is None:
+        return f"calculation {calc.id} cannot be read"
+    matched = [n for n in inputs if any(_matches(n, v) for v in values)]
+    unmatched = [n for n in inputs if n not in matched and not _is_free_constant(n.value)]
+    if unmatched:
+        listed = ", ".join(dict.fromkeys(_format(n) for n in unmatched))
+        return f"calculation {calc.id} uses figures not in its cited sources: {listed}"
+    if not any(not _is_free_constant(n.value) for n in matched):
+        if matched:
+            return (
+                f"calculation {calc.id} uses no cited figure other than small constants "
+                "(1-12, 100, 1e3, ...)"
+            )
+        return f"calculation {calc.id} uses no figure from its cited sources"
+    return None
+
+
+def _ungrounded_problem(known: list[ChunkSource | SqlSource | CalcSource]) -> str | None:
+    """The problem of the first cited calculation not worked out from the claim's other
+    cited figures, or None if every one is.
+
+    A calculation may rest on the value of another cited calculation that is itself
+    grounded in the cited chunks and SQL results.
     """
     values = [v for s in known if not isinstance(s, CalcSource) for v in source_numbers(s)]
     pending = [s for s in known if isinstance(s, CalcSource)]
@@ -164,19 +188,13 @@ def _ungrounded(
     while pending and progress:  # a chained calculation may rest on another one
         progress = False
         for calc in list(pending):
-            inputs = _inputs(calc)
-            figures = [n for n in inputs or [] if not _is_unit_constant(n.value)]
-            if inputs is None or not figures:
-                continue
-            if all(any(_matches(n, v) for v in values) for n in figures):
+            if _calc_problem(calc, values) is None:
                 pending.remove(calc)
                 values.extend(source_numbers(calc))
                 progress = True
     if not pending:
         return None
-    calc = pending[0]
-    figures = [n for n in _inputs(calc) or [] if not _is_unit_constant(n.value)]
-    return calc, [n for n in figures if not any(_matches(n, v) for v in values)]
+    return _calc_problem(pending[0], values)
 
 
 def _check(claim: Claim, evidence: EvidenceStore) -> CheckedClaim:
@@ -195,13 +213,9 @@ def _check(claim: Claim, evidence: EvidenceStore) -> CheckedClaim:
         return result("cites no known source")
     if not any(isinstance(s, ChunkSource | SqlSource) for s in known):
         return result("a calculation must be cited with the figures it used")
-    ungrounded = _ungrounded(known)
-    if ungrounded is not None:
-        calc, unmatched = ungrounded
-        if not unmatched:
-            return result(f"calculation {calc.id} uses no figure from its cited sources")
-        listed = ", ".join(dict.fromkeys(_format(n) for n in unmatched))
-        return result(f"calculation {calc.id} uses figures not in its cited sources: {listed}")
+    problem = _ungrounded_problem(known)
+    if problem is not None:
+        return result(problem)
     values = [v for s in known for v in source_numbers(s)]
     missing = [n for n in _numbers(text) if not any(_matches(n, v) for v in values)]
     if missing:
