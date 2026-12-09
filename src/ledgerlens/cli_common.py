@@ -15,6 +15,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings, get_settings
 from ledgerlens.models import FilingRecord
+from ledgerlens.ratelimit import DailyQuotaExceeded, MonthlyQuotaExceeded
 from ledgerlens.sec.download import read_manifest
 from ledgerlens.store import CollectionMismatch
 
@@ -80,10 +81,18 @@ def fail(message: str, code: int) -> NoReturn:
     raise typer.Exit(code)
 
 
-def quota_message(s: Settings) -> str:
-    """What to tell the owner when the daily limit of the agent model is used up."""
-    return (
-        f"The daily limit for {s.agent_model} is used up (AGENT_PER_DAY={s.agent_per_day} here, "
-        "or Google's own cap). It resets at midnight Pacific time. Finished calls are cached, "
-        "so asking again costs nothing for them."
-    )
+def quota_message(s: Settings, e: DailyQuotaExceeded) -> str:
+    """What to tell the owner when a limit is used up, named by the limiter that hit it."""
+    if e.name.startswith("gemini_llm:"):
+        return (
+            f"The daily limit for {s.agent_model} is used up (AGENT_PER_DAY={s.agent_per_day} "
+            "here, or Google's own cap). It resets at midnight Pacific time. Finished calls are "
+            "cached, so asking again costs nothing for them."
+        )
+    if e.name == "gemini":  # the Gemini embedding limiter, used to embed the question
+        return (
+            f"The daily limit for Gemini embeddings is used up (EMBED_PER_DAY={s.embed_per_day} "
+            "here, or Google's own cap). It resets at midnight Pacific time."
+        )
+    period = "monthly" if isinstance(e, MonthlyQuotaExceeded) else "daily"
+    return f"The {period} limit for {e.name} is used up."

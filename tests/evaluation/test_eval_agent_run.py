@@ -310,13 +310,26 @@ def test_no_approved_questions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_quota_stop_message_and_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    patch_agent(monkeypatch, FakeAgent({2: DailyQuotaExceeded("used up")}))
+    error = DailyQuotaExceeded(f"gemini_llm:{get_settings().agent_model}")
+    patch_agent(monkeypatch, FakeAgent({2: error}))
     result = invoke(save(tmp_path, make_questions()))
     assert result.exit_code == 1
-    assert quota_message(get_settings()) in result.output
+    assert quota_message(get_settings(), error) in result.output
+    assert "AGENT_PER_DAY" in result.output
     assert "1 of 3 done; run again after the reset." in result.output
     assert "Traceback" not in result.output
     assert len(lines(tmp_path / "eval" / "agent" / "all.jsonl")) == 1
+
+
+def test_embedding_quota_stop_names_embeddings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch_agent(monkeypatch, FakeAgent({1: DailyQuotaExceeded("gemini")}))
+    result = invoke(save(tmp_path, make_questions()))
+    assert result.exit_code == 1
+    assert "EMBED_PER_DAY" in result.output
+    assert "AGENT_PER_DAY" not in result.output
+    assert "0 of 3 done" in result.output
 
 
 def test_rerank_quota_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

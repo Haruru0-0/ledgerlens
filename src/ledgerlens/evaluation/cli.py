@@ -230,12 +230,14 @@ def agent_run(
     except typer.Exit:
         raise
     except RunStopped as e:
-        if isinstance(e.cause, RerankQuotaExceeded):
-            typer.echo(str(e.cause), err=True)
+        if isinstance(e.cause, DailyQuotaExceeded):
+            typer.echo(cli_common.quota_message(s, e.cause), err=True)
         else:
-            typer.echo(cli_common.quota_message(s), err=True)
+            typer.echo(str(e.cause), err=True)
         cli_common.fail(f"{e.done} of {e.total} done; run again after the reset.", 1)
-    except (LLMError, ModelUnavailable, DailyQuotaExceeded, RerankQuotaExceeded) as e:
+    except DailyQuotaExceeded as e:
+        cli_common.fail(cli_common.quota_message(s, e), 1)
+    except (LLMError, ModelUnavailable, RerankQuotaExceeded) as e:
         cli_common.fail(str(e), 1)
     except httpx.HTTPError:
         # The text of a network error can hold the request URL, so it is not shown.

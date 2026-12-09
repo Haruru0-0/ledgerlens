@@ -190,19 +190,38 @@ def test_missing_numbers_database_exits_1(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_daily_quota_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = DailyQuotaExceeded(f"gemini_llm:{get_settings().agent_model}")
+    patch_agent(monkeypatch, error)
+    out = runner.invoke(cli.app, ["ask", "q"])
+    assert out.exit_code == 1
+    assert quota_message(get_settings(), error) in out.output
+    assert "AGENT_PER_DAY" in out.output
+    assert "Traceback" not in out.output
+
+
+def test_embedding_quota_message_names_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_agent(monkeypatch, DailyQuotaExceeded("gemini"))
     out = runner.invoke(cli.app, ["ask", "q"])
     assert out.exit_code == 1
-    assert quota_message(get_settings()) in out.output
-    assert "Traceback" not in out.output
+    assert "EMBED_PER_DAY" in out.output
+    assert "AGENT_PER_DAY" not in out.output
+    assert get_settings().agent_model not in out.output
 
 
 def test_quota_message_text() -> None:
     s = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert quota_message(s) == (
+    agent = DailyQuotaExceeded(f"gemini_llm:{s.agent_model}")
+    assert quota_message(s, agent) == (
         f"The daily limit for {s.agent_model} is used up (AGENT_PER_DAY={s.agent_per_day} here, "
         "or Google's own cap). It resets at midnight Pacific time. Finished calls are cached, "
         "so asking again costs nothing for them."
+    )
+    assert quota_message(s, DailyQuotaExceeded("gemini")) == (
+        f"The daily limit for Gemini embeddings is used up (EMBED_PER_DAY={s.embed_per_day} "
+        "here, or Google's own cap). It resets at midnight Pacific time."
+    )
+    assert quota_message(s, DailyQuotaExceeded("other")) == (
+        "The daily limit for other is used up."
     )
 
 

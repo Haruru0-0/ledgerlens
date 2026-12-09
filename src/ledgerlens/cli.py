@@ -204,8 +204,8 @@ def ask(
             result = agent.ask(question)
     except typer.Exit:
         raise
-    except DailyQuotaExceeded:
-        _fail(_quota_message(s), 1)
+    except DailyQuotaExceeded as e:
+        _fail(_quota_message(s, e), 1)
     except (LLMError, ModelUnavailable, RerankQuotaExceeded) as e:
         _fail(str(e), 1)
     except httpx.HTTPError:
