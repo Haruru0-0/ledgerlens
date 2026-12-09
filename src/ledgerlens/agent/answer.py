@@ -62,16 +62,24 @@ SCALES = (0.01, 1.0, 1e3, 1e6, 1e9, 1e12)
 
 # "[S1]", "[Q2, C1]" written into the claim text by the model.
 _MARKER = re.compile(r"\s*\[\s*[SQC][0-9]+(?:\s*[,;]\s*[SQC][0-9]+)*\s*\]")
-# A small whole number with a scale word ("5 billion") that `extract_numbers` skips as
-# a bare count: it is still a figure.
+# A small whole number with a scale ("5 billion", "5bn", "5B", "5m") that
+# `extract_numbers` skips as a bare count: it is still a figure.
 _SCALED_SMALL = re.compile(
-    r"(?<![\w.,])(?P<int>[0-9])\s+(?:thousand|million|billion|trillion)s?\b", re.IGNORECASE
+    r"(?<![\w.,])(?P<int>[0-9])"
+    r"(?:\s+(?:thousand|million|billion|trillion)s?|\s?(?:bn|[kmbt]))\b",
+    re.IGNORECASE,
 )
+# "Item 1B", "Part 2 B": a label, not a scale.
+_LABEL_BEFORE_SCALED = re.compile(r"(?<!\w)(?:items?|parts?)\s{0,3}$", re.IGNORECASE)
 
 
 def _numbers(text: str) -> list[Number]:
     numbers = extract_numbers(text)
-    numbers += [Number(float(m.group("int")), 0) for m in _SCALED_SMALL.finditer(text)]
+    numbers += [
+        Number(float(m.group("int")), 0)
+        for m in _SCALED_SMALL.finditer(text)
+        if not _LABEL_BEFORE_SCALED.search(text, max(0, m.start() - 10), m.start())
+    ]
     return numbers
 
 

@@ -235,6 +235,27 @@ def test_small_number_with_scale_word_is_checked() -> None:
     assert not checked.supported
 
 
+@pytest.mark.parametrize(
+    "figure", ["5bn", "5BN", "5B", "5 bn", "5m", "5M", "5k", "5T", "5 billion"]
+)
+def test_small_number_with_short_scale_is_checked(figure: str) -> None:
+    checked = _check(f"Revenue of {figure} in fiscal 2022.", ["Q1"])
+    assert not checked.supported
+    assert checked.problem == "not found in its cited sources: 5"
+
+
+@pytest.mark.parametrize("figure", ["5bn", "5B", "5 billion"])
+def test_small_number_with_short_scale_matches(figure: str) -> None:
+    store = EvidenceStore()
+    store.add_sql("SELECT v", SqlResult(columns=["v"], rows=[[5_000_000_000.0]], truncated=False))
+    assert _check(f"Revenue of {figure}.", ["Q1"], store).supported
+
+
+def test_item_and_part_letters_are_not_scales() -> None:
+    assert _check("Item 1B lists no unresolved staff comments.", ["S1"]).supported
+    assert _check("Part 2 B of the report.", ["S1"]).supported
+
+
 def test_empty_claims_list() -> None:
     assert check_claims(SubmittedAnswer(claims=[]), _store()) == []
 
