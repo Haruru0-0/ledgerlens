@@ -152,7 +152,8 @@ _SPECS = [
         description=(
             "Work out arithmetic exactly: numbers, + - * / ** and abs, round, min, max. "
             "Use it for every growth rate, ratio, sum or difference. Returns the value "
-            "with an id (C1, C2, ...) to cite."
+            "with an id (C1, C2, ...) to cite. Use only figures from tool results, and "
+            "cite the S/Q ids of the figures you calculated with next to the C id."
         ),
         parameters={
             "type": "object",
@@ -171,8 +172,9 @@ _SUBMIT_SPEC = ToolSpec(
     name=SUBMIT_ANSWER,
     description=(
         "Give the final answer as claims, each citing the ids of the sources it rests on "
-        "(S1, Q1, C1, ...). Every number must come from a cited source. List what could "
-        "not be found in gaps."
+        "(S1, Q1, C1, ...). Every number must come from a cited source. A claim citing "
+        "a calculation must also cite the S/Q ids of the figures it calculated with. "
+        "List what could not be found in gaps."
     ),
     parameters={
         "type": "object",

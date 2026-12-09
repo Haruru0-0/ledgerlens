@@ -19,9 +19,11 @@ TITLE = "Management's Discussion and Analysis"
 
 
 def _store() -> EvidenceStore:
-    """Q1: revenue 394,328,000,000; S1: a chunk with $383,285 million; C1: 0.07794."""
+    """Q1: revenue 394,328,000,000 and 365,817,000,000; S1: a chunk with $383,285
+    million; C1: 0.07794, worked out from the two Q1 figures."""
     store = EvidenceStore()
-    store.add_sql(SQL, SqlResult(columns=["value"], rows=[[394_328_000_000.0]], truncated=False))
+    rows = [[394_328_000_000.0], [365_817_000_000.0]]
+    store.add_sql(SQL, SqlResult(columns=["value"], rows=rows, truncated=False))
     text = "Total net sales of $383,285 million decreased 3% or $11.0 billion during 2023."
     chunk = Chunk(
         id="c1",
@@ -72,6 +74,128 @@ def test_calculation_alone_is_not_enough() -> None:
 
 def test_calculation_with_its_figures_is_supported() -> None:
     assert _check("Revenue grew 7.8%.", ["C1", "Q1"]).supported
+
+
+# --- calculations grounded in their cited figures -----------------------------------------
+
+
+def _aapl_2023() -> EvidenceStore:
+    """Q1: Apple FY2023 revenue 383,285,000,000 and FY2022 revenue 394,328,000,000."""
+    store = EvidenceStore()
+    rows = [["AAPL", 2023, 383_285_000_000.0], ["AAPL", 2022, 394_328_000_000.0]]
+    store.add_sql(
+        "SELECT ticker, fiscal_year, value FROM facts",
+        SqlResult(columns=["ticker", "fiscal_year", "value"], rows=rows, truncated=False),
+    )
+    return store
+
+
+def test_calculation_from_invented_numbers_is_removed() -> None:
+    store = EvidenceStore()
+    store.add_sql(
+        "SELECT value FROM facts",
+        SqlResult(columns=["value"], rows=[[383_285_000_000.0]], truncated=False),
+    )
+    store.add_calc("(500-400)/400*100", 25.0)
+    checked = _check("Apple's revenue grew 25.0% in fiscal 2023.", ["Q1", "C1"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C1 uses figures not in its cited sources: 500, 400"
+
+
+def test_calculation_from_cited_rows_is_kept() -> None:
+    store = _aapl_2023()
+    store.add_calc("(383285000000 - 394328000000) / 394328000000 * 100", -2.8004)
+    assert _check("Apple's revenue fell 2.8% in fiscal 2023.", ["Q1", "C1"], store).supported
+
+
+def test_calculation_inputs_rounded_to_billions_are_kept() -> None:
+    store = _aapl_2023()
+    store.add_calc("(383.3 - 394.3) / 394.3 * 100", -2.7897)
+    assert _check("Apple's revenue fell 2.8% in fiscal 2023.", ["Q1", "C1"], store).supported
+
+
+def test_calculation_inputs_split_across_sources_are_kept() -> None:
+    store = _store()  # S1 holds 383,285 (million); Q1 holds 394,328,000,000
+    store.add_calc("(383285 - 394328000000 / 1e6) / (394328000000 / 1e6) * 100", -2.8004)
+    assert _check("Revenue fell 2.8%.", ["S1", "Q1", "C2"], store).supported
+
+
+def test_calculation_input_missing_from_cited_sources_is_named() -> None:
+    store = _store()  # the 365,817,000,000 figure is in Q1, not in S1
+    store.add_calc("(383285 - 365817) / 365817 * 100", 4.775)
+    checked = _check("Revenue grew 4.8%.", ["S1", "C2"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C2 uses figures not in its cited sources: 365817"
+
+
+def test_calculation_negative_and_scientific_inputs_are_checked() -> None:
+    store = _aapl_2023()
+    store.add_calc("-(3.83285e11 - 3.94328e11) / 3.94328e11 * 100", 2.8004)
+    assert _check("Revenue fell 2.8%.", ["Q1", "C1"], store).supported
+    store.add_calc("-(5e11 - 4e11) / 4e11 * 100", -25.0)
+    checked = _check("Revenue grew 25%.", ["Q1", "C2"], store)
+    assert not checked.supported
+    assert checked.problem is not None
+    assert "500000000000" in checked.problem
+
+
+def test_calculation_percent_input_matches_fraction_source() -> None:
+    store = EvidenceStore()
+    store.add_sql(
+        "SELECT margin, revenue FROM facts",
+        SqlResult(columns=["m", "r"], rows=[[0.441, 383_285_000_000.0]], truncated=False),
+    )
+    store.add_calc("383285000000 * 44.1 / 100", 169_028_685_000.0)
+    assert _check("Gross margin was about $169.0 billion.", ["Q1", "C1"], store).supported
+
+
+def test_calculation_with_only_unit_constants_is_removed() -> None:
+    store = _aapl_2023()
+    store.add_calc("(50 - 40) / 40 * 100", 25.0)
+    checked = _check("Revenue grew 25%.", ["Q1", "C1"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C1 uses no figure from its cited sources"
+
+
+@pytest.mark.parametrize("unit", ["100", "1e3", "1e6", "1e9", "1e12", "1000000", "2", "12"])
+def test_unit_constants_need_no_source(unit: str) -> None:
+    store = _aapl_2023()
+    value = 383_285_000_000.0 / float(unit)
+    store.add_calc(f"383285000000 / {unit}", value)
+    assert _check("Revenue was $383.3 billion.", ["Q1", "C1"], store).supported
+
+
+@pytest.mark.parametrize("constant", ["101", "1.5", "0.25", "1e4"])
+def test_other_constants_need_a_source(constant: str) -> None:
+    store = _aapl_2023()
+    store.add_calc(f"383285000000 * {constant}", 383_285_000_000.0 * float(constant))
+    checked = _check("Revenue was $383.3 billion.", ["Q1", "C1"], store)
+    assert not checked.supported
+
+
+def test_chained_calculation_with_grounded_inputs_is_kept() -> None:
+    store = _aapl_2023()
+    store.add_calc("383285000000 - 394328000000", -11_043_000_000.0)
+    store.add_calc("11043000000 / 394328000000 * 100", 2.8004)
+    assert _check("Revenue fell 2.8%.", ["Q1", "C1", "C2"], store).supported
+
+
+def test_chained_calculation_needs_its_input_calculation_cited() -> None:
+    store = _aapl_2023()
+    store.add_calc("383285000000 - 394328000000", -11_043_000_000.0)
+    store.add_calc("11043000000 / 394328000000 * 100", 2.8004)
+    checked = _check("Revenue fell 2.8%.", ["Q1", "C2"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C2 uses figures not in its cited sources: 11043000000"
+
+
+def test_chained_calculation_on_an_ungrounded_one_is_removed() -> None:
+    store = _aapl_2023()
+    store.add_calc("500 - 400", 100.0)
+    store.add_calc("383285000000 / 100", 3_832_850_000.0)
+    checked = _check("A figure of $3.8 billion.", ["Q1", "C1", "C2"], store)
+    assert not checked.supported
+    assert checked.problem == "calculation C1 uses figures not in its cited sources: 500, 400"
 
 
 def test_unknown_ids_dropped_and_markers_stripped() -> None:
