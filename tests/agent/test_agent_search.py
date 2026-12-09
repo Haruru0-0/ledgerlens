@@ -283,3 +283,31 @@ def test_quota_without_fallback_raises(offline, tmp_path):
     offline_parts(r)
     with pytest.raises(RerankQuotaExceeded):
         r.search("q", k=3)
+
+
+def test_reordered_filters_are_the_same_filters():
+    retriever = FakeRetriever()
+    t = tool(retriever)
+    t.search("one", ["apple", "microsoft"], [2022, 2023])
+    again = t.search("one", ["microsoft", "apple", "AAPL"], [2023, 2022, 2022])
+    assert again.note == SAME and len(retriever.calls) == 1
+    assert t.search("two", ["microsoft", "apple"], [2023, 2022]).rewrite is True
+
+
+def test_zero_cap_holds_with_reordered_filters():
+    retriever = FakeRetriever()
+    t = tool(retriever, max_rewrites=0)
+    t.search("a", ["apple", "microsoft"], [2022, 2023])
+    with pytest.raises(ToolInputError, match="limit 0"):
+        t.search("b", ["microsoft", "apple"], [2023, 2022])
+    assert len(retriever.calls) == 1
+
+
+def test_refused_rephrase_is_not_recorded():
+    retriever = FakeRetriever()
+    t = tool(retriever, max_rewrites=0)
+    t.search("a", ["apple"])
+    for _ in range(2):
+        with pytest.raises(ToolInputError, match="No more rephrased"):
+            t.search("b", ["apple"])
+    assert len(retriever.calls) == 1

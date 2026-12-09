@@ -89,9 +89,9 @@ class SearchTool:
             raise ToolInputError("The search query is empty. Say what to look for.")
         filters = self.resolve_filters(companies, years, item)
         key = (
-            tuple(filters.tickers or ()),
-            tuple(filters.years or ()),
-            tuple(filters.items or ()),
+            tuple(sorted(set(filters.tickers or ()))),
+            tuple(sorted(set(filters.years or ()))),
+            tuple(sorted(set(filters.items or ()))),
         )
         normal = " ".join(query.lower().split())
         earlier = self._seen.setdefault(key, {})
