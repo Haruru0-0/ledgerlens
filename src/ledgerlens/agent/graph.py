@@ -29,7 +29,7 @@ from ledgerlens.agent.answer import (
     check_gaps,
     render,
 )
-from ledgerlens.agent.evidence import ChunkSource, Source
+from ledgerlens.agent.evidence import CalcSource, ChunkSource, Source
 from ledgerlens.agent.llm import LLM, GeminiLLM, LLMRequest, Message, ToolCall, ToolResult
 from ledgerlens.agent.prompts import FINAL_CALL, NUDGE, system_prompt
 from ledgerlens.agent.search import SearchTool, build_agent_retriever
@@ -229,6 +229,8 @@ class Agent:
     ) -> AgentResult:
         evidence = toolbox.evidence
         found = evidence.all()
+        # A calculation alone is not evidence: its numbers may come from memory.
+        looked_up = [s for s in found if not isinstance(s, CalcSource)]
         submitted = state["submitted"]
         claims: list[CheckedClaim] = []
         removed: list[CheckedClaim] = []
@@ -237,7 +239,7 @@ class Agent:
         if submitted is None:
             status: Literal["answered", "no_evidence", "incomplete"] = "incomplete"
             answer = f"I could not finish within {self.max_steps} steps."
-            if not found:
+            if not looked_up:
                 answer += f" {NO_EVIDENCE}"
         else:
             checked = check_claims(submitted, evidence)

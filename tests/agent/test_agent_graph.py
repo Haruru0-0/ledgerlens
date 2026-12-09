@@ -191,9 +191,23 @@ def test_step_cap_without_an_answer_is_incomplete(scripted_llm, facts_db):
     result = agent(llm, facts_db).ask("Apple revenue 2020?")
     assert result.status == "incomplete" and result.hit_step_cap is True
     assert "could not finish within 8 steps" in result.answer
-    # Calculations were found, so the no-evidence wording is not added.
-    assert NO_EVIDENCE not in result.answer
+    # Calculations alone are not evidence: their numbers may come from memory.
+    assert NO_EVIDENCE in result.answer
     assert result.claims == [] and result.sources == []
+
+
+def test_step_cap_after_a_query_is_incomplete_without_no_evidence(scripted_llm, facts_db):
+    llm = scripted_llm(
+        [
+            calls(("query_financials", {"sql": REVENUE_SQL}), turn=100),
+            *calculate_eight_times()[1:],
+            text("I am not sure."),
+        ]
+    )
+    result = agent(llm, facts_db).ask("Apple revenue 2020?")
+    assert result.status == "incomplete"
+    assert "could not finish within 8 steps" in result.answer
+    assert NO_EVIDENCE not in result.answer
 
 
 def test_a_tool_call_on_the_forced_turn_still_ends_the_run(scripted_llm, facts_db):
