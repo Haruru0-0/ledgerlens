@@ -29,6 +29,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name.upper(), raising=False)
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "numbers.duckdb").write_bytes(b"")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -148,7 +150,7 @@ def test_show_steps_lists_calls_results_and_removed_claims(
     lines = out.stdout.splitlines()
     assert any(line.startswith("Step 1") for line in lines)
     sql = next(line for line in lines if "query_financials" in line and "SELECT" in line)
-    assert len(sql.strip()) <= 120 + len("query_financials: ")
+    assert len(sql.strip()) <= 120
     assert any(line.strip() == "Q1: 3 rows" for line in lines)
     assert any(line.strip() == "S1-S6" for line in lines)
     assert any(line.strip() == "error: bad sql" for line in lines)
@@ -178,14 +180,13 @@ def test_missing_key_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_missing_numbers_database_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
-    def build(s: Settings, cache: object, *, rerank_fallback: bool = True) -> FakeAgent:
-        raise FileNotFoundError("No numbers database. Run `ledgerlens load-numbers` first.")
-
-    monkeypatch.setattr(cli, "build_agent", build)
+    (Path("data") / "numbers.duckdb").unlink()
+    seen = patch_agent(monkeypatch)
     out = runner.invoke(cli.app, ["ask", "q"])
     assert out.exit_code == 1
     assert "No numbers database. Run `ledgerlens load-numbers` first." in out.output
     assert "Traceback" not in out.output
+    assert seen["agent"].questions == []
 
 
 def test_daily_quota_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,3 +241,39 @@ def test_qdrant_down_gives_message(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out.exit_code == 1
     assert "Cannot reach Qdrant" in out.output
     assert "Traceback" not in out.output
+
+
+class OddError(Exception):
+    """Stands for a library error outside the handled types."""
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError(f"bad thing with key={KEY}"),
+        OddError(f"odd, key={KEY}"),
+        FileNotFoundError(2, "No such file", "C:/Users/someone/secret.json"),
+    ],
+)
+def test_unexpected_errors_are_short_and_hide_secrets(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    patch_agent(monkeypatch, error)
+    out = runner.invoke(cli.app, ["ask", "q"])
+    assert out.exit_code == 1
+    assert "Something went wrong" in out.output
+    assert KEY not in out.output
+    assert "secret.json" not in out.output
+    assert "Traceback" not in out.output
+
+
+@pytest.mark.parametrize("question", ["", "   ", "\n"])
+def test_empty_question_is_refused_before_building(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    seen = patch_agent(monkeypatch)
+    out = runner.invoke(cli.app, ["ask", question])
+    assert out.exit_code == 2
+    assert "Give a question to ask." in out.output
+    assert "agent" in seen and seen["agent"].questions == []
+    assert "collection" not in seen  # build_agent was never called

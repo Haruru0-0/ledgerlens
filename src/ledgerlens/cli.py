@@ -10,7 +10,7 @@ import httpx
 import typer
 from qdrant_client import QdrantClient
 
-from ledgerlens.agent.graph import AgentResult, StepRecord, build_agent
+from ledgerlens.agent.graph import NUMBERS_DB, AgentResult, StepRecord, build_agent
 from ledgerlens.agent.llm import LLMError, ToolCall, ToolResult
 from ledgerlens.cache import DiskCache
 from ledgerlens.chunking import chunk_section
@@ -41,7 +41,11 @@ from ledgerlens.store import QdrantStore
 _SNIPPET_CHARS = 300
 _CALL_CHARS = 120
 
-app = typer.Typer(help="Agentic RAG over SEC 10-K filings.", no_args_is_help=True)
+app = typer.Typer(
+    help="Agentic RAG over SEC 10-K filings.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,  # a local holds Settings, and so the API keys
+)
 app.add_typer(questions_app, name="questions")
 app.command("eval-retrieval")(eval_retrieval)
 
@@ -183,18 +187,22 @@ def ask(
     collection: Annotated[str | None, typer.Option(help="Qdrant collection to search.")] = None,
 ) -> None:
     """Answer a question about the filings, with checked claims and sources."""
+    if not question.strip():
+        _fail("Give a question to ask.", 2)
     s = _settings(collection)
     if not s.gemini_api_key:
         _fail(
             "GEMINI_API_KEY is not set. Add it to .env (a free key comes from Google AI Studio).",
             2,
         )
+    if not (s.data_dir / NUMBERS_DB).is_file():
+        _fail("No numbers database. Run `ledgerlens load-numbers` first.", 1)
     try:
         with _qdrant_errors(s):
             agent = build_agent(s, _cache(s), rerank_fallback=True)
             result = agent.ask(question)
-    except FileNotFoundError as e:
-        _fail(str(e), 1)
+    except typer.Exit:
+        raise
     except DailyQuotaExceeded:
         _fail(_quota_message(s), 1)
     except (LLMError, ModelUnavailable, RerankQuotaExceeded) as e:
@@ -202,6 +210,10 @@ def ask(
     except httpx.HTTPError:
         # The text of a network error can hold the request URL, so it is not shown.
         _fail("Could not reach the network. Check your connection and try again.", 1)
+    except Exception as e:  # noqa: BLE001
+        # Never show the text: it can hold a key, a URL or a local path.
+        logging.getLogger(__name__).error("ask failed: %s", type(e).__name__)
+        _fail("Something went wrong while answering. Try again; if it repeats, check the log.", 1)
     if as_json:
         typer.echo(result.model_dump_json(indent=2))
         return
