@@ -26,7 +26,7 @@ from ledgerlens.rerank import RerankQuotaExceeded
 log = logging.getLogger(__name__)
 
 # Raise when the claim check or the agent's code changes what an answer would be.
-CLAIM_CHECK_VERSION = 2
+CLAIM_CHECK_VERSION = 3  # 3: an unreadable submit_answer is sent back instead of ending the run
 
 
 def _digest(text: str) -> str:

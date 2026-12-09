@@ -238,7 +238,7 @@ def test_plain_text_twice_is_incomplete(scripted_llm, facts_db):
     llm = scripted_llm([text(), text()])
     result = agent(llm, facts_db).ask("Apple revenue 2020?")
     assert result.status == "incomplete" and result.llm_calls == 2
-    assert result.answer == f"I could not finish within 8 steps. {NO_EVIDENCE}"
+    assert result.answer == f"I could not produce a usable answer. {NO_EVIDENCE}"
     assert result.hit_step_cap is False and result.steps == []
 
 
@@ -279,10 +279,46 @@ def test_submit_mixed_with_other_calls_is_not_taken(scripted_llm, facts_db):
     assert [c.text for c in result.claims] == [REVENUE_CLAIM]
 
 
-def test_invalid_submit_arguments_count_as_no_answer(scripted_llm, facts_db):
+def test_invalid_submit_is_sent_back_so_the_model_can_fix_it(scripted_llm, facts_db):
+    # The model wrote claims as plain strings, with no source ids (seen in the dev run).
+    bad = calls((SUBMIT_ANSWER, {"claims": ["Apple did well."], "gaps": [""]}), turn=1)
+    llm = scripted_llm(
+        [
+            calls(("query_financials", {"sql": REVENUE_SQL}), turn=0),
+            bad,
+            submit((REVENUE_CLAIM, ["Q1"])),
+        ]
+    )
+    result = agent(llm, facts_db).ask("Apple revenue 2020?")
+    assert result.status == "answered" and [c.text for c in result.claims] == [REVENUE_CLAIM]
+    (rejected,) = llm.requests[2].messages[-1].tool_results
+    assert rejected.call_id == "t1-0" and rejected.name == SUBMIT_ANSWER
+    error = rejected.content["error"]
+    assert "claims" in error and "text" in error and "sources" in error
+    assert "Apple did well." not in error  # the model's text is not echoed back
+    assert len(result.steps) == 2  # the rejected submit used a step
+
+
+def test_invalid_submit_on_the_forced_turn_is_incomplete(scripted_llm, facts_db):
     bad = calls((SUBMIT_ANSWER, {"claims": "Apple did well."}), turn=1)
-    result = agent(scripted_llm([bad]), facts_db).ask("Apple revenue 2020?")
+    llm = scripted_llm([*calculate_eight_times(), bad])
+    result = agent(llm, facts_db).ask("Apple revenue 2020?")
     assert result.status == "incomplete" and result.claims == []
+    assert len(llm.requests) == 9 and result.hit_step_cap is True
+
+
+def test_invalid_submit_every_time_ends_at_the_step_cap(scripted_llm, facts_db):
+    bad = [calls((SUBMIT_ANSWER, {"claims": "x"}), turn=n) for n in range(9)]
+    llm = scripted_llm(bad)
+    result = agent(llm, facts_db).ask("Apple revenue 2020?")
+    assert result.status == "incomplete" and len(llm.requests) == 9
+    assert result.hit_step_cap is True
+
+
+def test_incomplete_without_the_step_cap_does_not_blame_the_steps(scripted_llm, facts_db):
+    result = agent(scripted_llm([text(), text()]), facts_db).ask("Apple revenue 2020?")
+    assert result.status == "incomplete" and result.hit_step_cap is False
+    assert "within 8 steps" not in result.answer
 
 
 def test_gaps_are_checked_and_shown(scripted_llm, facts_db):

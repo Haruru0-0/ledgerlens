@@ -79,7 +79,7 @@ class _State(TypedDict):
     submitted: SubmittedAnswer | None
 
 
-_Route = Literal["tools", "nudge", "finish"]
+_Route = Literal["tools", "nudge", "retry", "finish"]
 
 
 def _submit_call(reply: Message | None) -> ToolCall | None:
@@ -87,6 +87,21 @@ def _submit_call(reply: Message | None) -> ToolCall | None:
     if reply is None:
         return None
     return next((c for c in reply.tool_calls if c.name == SUBMIT_ANSWER), None)
+
+
+def _parse_submit(call: ToolCall) -> tuple[SubmittedAnswer | None, str | None]:
+    """The submitted answer, or a short reason it is unusable (never the model's own text)."""
+    try:
+        return SubmittedAnswer.model_validate(call.args), None
+    except ValidationError as e:
+        places = sorted(
+            {".".join(str(p) for p in err["loc"][:2]) or "arguments" for err in e.errors()}
+        )
+        return None, (
+            f"{SUBMIT_ANSWER} was not valid (problem with: {', '.join(places)}). "
+            'Send "claims" as a list of objects {"text": ..., "sources": ["S1", "Q1"]} '
+            'and "gaps" as a list of strings, then call it again.'
+        )
 
 
 def _has_content(message: Message) -> bool:
@@ -176,6 +191,10 @@ class Agent:
             if state["forced"]:
                 return "finish"  # the last call: whatever came back ends the run
             if tool_calls and all(c.name == SUBMIT_ANSWER for c in tool_calls):
+                call = _submit_call(reply)
+                assert call is not None
+                if _parse_submit(call)[0] is None and state["steps"] < max_steps:
+                    return "retry"  # unreadable arguments: tell the model, once per step
                 return "finish"
             if tool_calls:
                 return "tools"  # a submit among other calls gets an error result
@@ -188,6 +207,24 @@ class Agent:
                 "messages": [*state["messages"], Message(role="user", text=NUDGE)],
                 "nudged": True,
                 "steps": state["steps"] + 1,
+            }
+
+        def retry(state: _State) -> dict[str, Any]:
+            reply = state["reply"]
+            assert reply is not None
+            call = _submit_call(reply)
+            assert call is not None
+            _, reason = _parse_submit(call)
+            results = [
+                ToolResult(call_id=c.id, name=c.name, content={"error": reason})
+                for c in reply.tool_calls
+            ]
+            step = state["steps"] + 1
+            record = StepRecord(step=step, calls=list(reply.tool_calls), results=results)
+            return {
+                "messages": [*state["messages"], Message(role="tool", tool_results=results)],
+                "steps": step,
+                "step_records": [*state["step_records"], record],
             }
 
         def tools(state: _State) -> dict[str, Any]:
@@ -204,23 +241,20 @@ class Agent:
 
         def finish(state: _State) -> dict[str, Any]:
             call = _submit_call(state["reply"])
-            submitted = None
-            if call is not None:
-                try:
-                    submitted = SubmittedAnswer.model_validate(call.args)
-                except ValidationError:
-                    submitted = None  # unreadable arguments count as no answer
-            return {"submitted": submitted}
+            # Unreadable arguments on the last turn count as no answer.
+            return {"submitted": _parse_submit(call)[0] if call is not None else None}
 
         builder = StateGraph(_State)
         builder.add_node("agent", agent)
         builder.add_node("tools", tools)
         builder.add_node("nudge", nudge)
+        builder.add_node("retry", retry)
         builder.add_node("finish", finish)
         builder.add_edge(START, "agent")
-        builder.add_conditional_edges("agent", route, ["tools", "nudge", "finish"])
+        builder.add_conditional_edges("agent", route, ["tools", "nudge", "retry", "finish"])
         builder.add_edge("tools", "agent")
         builder.add_edge("nudge", "agent")
+        builder.add_edge("retry", "agent")
         builder.add_edge("finish", END)
         return builder.compile()
 
@@ -238,7 +272,11 @@ class Agent:
         sources: list[Source] = []
         if submitted is None:
             status: Literal["answered", "no_evidence", "incomplete"] = "incomplete"
-            answer = f"I could not finish within {self.max_steps} steps."
+            answer = (
+                f"I could not finish within {self.max_steps} steps."
+                if state["forced"]
+                else "I could not produce a usable answer."
+            )
             if not looked_up:
                 answer += f" {NO_EVIDENCE}"
         else:

@@ -9,21 +9,21 @@ This is a read-through of every answer, not a score. Scoring is Plan 4.
   250 a day (the defaults in `.env.example`; no override in `.env`).
 - Reranker: Cohere. Query rewrites allowed: 2 per run. Step limit: 8.
 - 30 dev questions: 12 text, 9 numbers, 6 multi-step, 3 unanswerable.
-- It took one day and about 11 minutes. The run used about 113 new model calls (the day counter
-  reads 118, which includes 6 calls from the smoke test). Tokens: about 543,000 in, 8,000 out.
+- It took one day and about 11 minutes. The first run used about 113 new model calls (the day counter
+  read 118, which includes 6 calls from the smoke test); the re-run after the fix used 3 more. Tokens: about 543,000 in, 8,000 out.
 - Run it again: every question was skipped, and the call counter did not change.
 
 ## Summary
 
 | | |
 |---|---|
-| Answered | 26 |
-| Incomplete | 3 (text-022, multi-006, multi-010) |
+| Answered | 29 (26 on the first run, 3 more after the fix below) |
+| Incomplete | 0 (3 on the first run) |
 | No evidence | 1 (none-001, the right answer: Meta is not covered) |
-| Mean model calls / steps | 3.9 / 2.9 |
-| Hit the step cap | 0 |
+| Mean model calls / steps | 4.0 / 3.0 |
+| Hit the step cap | 1 (multi-006; it still answered) |
 | Query rewrites | 7 (6 questions) |
-| Removed claims | 1 |
+| Removed claims | 2 |
 | Flagged documents | 0 |
 | Errors | 0 |
 
@@ -45,11 +45,13 @@ This is a read-through of every answer, not a score. Scoring is Plan 4.
 
 ## What fails or needs a look
 
-1. **Incomplete answers (3).** The run ended as "I could not finish within 8 steps", but the step cap
-   was never hit (0 of 30). In all three the last event is a search with no answer sent after it.
-   text-022 stopped after only 2 model calls. The most likely cause is a reply with no tool call
-   and no text, which the loop ends as "incomplete" (a known gap: the loop does not ask the model
-   to try again). The message wording is also wrong for this case. This is the first thing to fix.
+1. **Incomplete answers (3), fixed after this run.** text-022, multi-006 and multi-010 ended as "I could
+   not finish within 8 steps", but the step cap was not the cause. In each the model's last
+   `submit_answer` had claims written as plain strings, without source ids, so it was rejected and
+   the run ended. Now a rejected submit is sent back with a short reason (it never repeats the
+   model's text) and counts as a step; the model fixed it on the next turn in all three, and all
+   three now answer correctly (text-022 Activision $68.7 billion; multi-010 Kenvue gain). A bad
+   submit on the last turn still ends as incomplete, with a wording that no longer blames the steps.
 2. **One honest claim was removed (text-013).** "STELARA was about 12.8% of J&J revenue" cites its
    calculation and two sources, but the check said the calculation uses a figure (10,858,000,000)
    not in the cited sources, although the model had cited the chunk it came from for the
@@ -65,7 +67,8 @@ This is a read-through of every answer, not a score. Scoring is Plan 4.
 6. **Rewrites.** 7 rewrites in 6 questions. none-005 used both of its allowed rewrites and then
    correctly said the units are not disclosed. For multi-006 and multi-010 a rewrite did not stop
    them from ending as incomplete.
-7. **Removing claims.** Only one claim was removed in 30 answers, so the stricter number check has
+7. **Removing claims.** Two claims were removed in 30 answers (text-013 above, and multi-006's total
+   revenue change, whose figures were calculated but not cited), so the stricter number check has
    not made the answers noticeably worse on this set.
 
 ## Not tested here

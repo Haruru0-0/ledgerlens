@@ -128,7 +128,7 @@ year and Item filters), `query_financials` (read-only SQL on the DuckDB figures)
 with a checked answer: every number in a claim must appear in the sources it cites, and claims that
 do not are removed. Default model `gemini-3.5-flash-lite` on the free tier (10 a minute, 250 a day).
 First look at 30 dev questions, read by hand: [eval/agent/dev-run.md](eval/agent/dev-run.md).
-It answered 26 of 30; 3 ended as incomplete, which is the first thing to fix. Scores come in Plan 4.
+It answered 29 of 30 (the other was the correct refusal for a company not covered). Scores come in Plan 4.
 
 ## Free tiers
 
