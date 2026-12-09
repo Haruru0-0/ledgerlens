@@ -1,9 +1,12 @@
 """A resumable batch run of the agent over the test questions.
 
 One JSON line per finished question, appended and flushed at once, so a stop (quota,
-Ctrl-C, a crash) loses nothing. A re-run skips the questions that already have a result.
+Ctrl-C, a crash) loses nothing. A re-run skips the questions that already have a result
+from the same question text, model and agent setup (`agent_config`).
 """
 
+import hashlib
+import json
 import logging
 from collections import Counter
 from collections.abc import Callable
@@ -15,10 +18,38 @@ from ragprobe.questions import Question
 
 from ledgerlens.agent.graph import Agent, AgentResult
 from ledgerlens.agent.llm import LLMError
+from ledgerlens.config import Settings
 from ledgerlens.ratelimit import DailyQuotaExceeded
 from ledgerlens.rerank import RerankQuotaExceeded
 
 log = logging.getLogger(__name__)
+
+# Raise when the claim check or the agent's code changes what an answer would be.
+CLAIM_CHECK_VERSION = 2
+
+
+def agent_config(s: Settings, system: str) -> str:
+    """A short fingerprint of everything that shapes an answer besides the model name.
+
+    It covers the agent's limits, the search and reranker setup, the system prompt
+    text and the claim-check version. It holds no key: only whether Cohere is used.
+    """
+    embed_model = s.local_embed_model if s.embed_provider == "local" else s.embed_model
+    config = {
+        "claim_check": CLAIM_CHECK_VERSION,
+        "max_steps": s.agent_max_steps,
+        "max_rewrites": s.agent_max_rewrites,
+        "max_output_tokens": s.agent_max_output_tokens,
+        "search_k": s.agent_search_k,
+        "search_candidates": s.agent_search_candidates,
+        "sql_row_limit": s.sql_row_limit,
+        "reranker": f"cohere:{s.cohere_model}" if s.cohere_api_key else "none",
+        "embed": f"{s.embed_provider}:{embed_model}",
+        "collection": s.collection,
+        "system_prompt": hashlib.sha256(system.encode("utf-8")).hexdigest(),
+    }
+    text = json.dumps(config, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 class AgentRunRecord(BaseModel):
@@ -26,6 +57,7 @@ class AgentRunRecord(BaseModel):
     type: str
     question: str
     model: str
+    config: str = ""  # `agent_config` of the run; empty in lines from before it existed
     result: AgentResult | None = None
     error: str | None = None
 
@@ -80,8 +112,13 @@ def run_agent(
     model: str,
     out: Path,
     echo: Callable[[str], None],
+    *,
+    config: str,
 ) -> list[AgentRunRecord]:
     """Ask each question not yet answered; return the newest record of every question.
+
+    A question is skipped only if its newest record has a result for the same question
+    text, `model` and `config`; the skipped record takes the question's current type.
 
     A question with an `LLMError` gets an `error` line and the run goes on; that line is
     retried next time. A used-up daily limit (the model's or Cohere's) writes nothing for
@@ -92,21 +129,36 @@ def run_agent(
     records: list[AgentRunRecord] = []
     for n, q in enumerate(questions, 1):
         old = previous.get(q.id)
-        if old and old.result and old.question == q.question and old.model == model:
-            records.append(old)
+        if (
+            old
+            and old.result
+            and old.config
+            and (old.question, old.model, old.config) == (q.question, model, config)
+        ):
+            records.append(old.model_copy(update={"type": q.type}))
             echo(f"[{n}/{total}] {q.id}: done before, skipped")
             continue
         try:
             result = agent.ask(q.question)
             record = AgentRunRecord(
-                id=q.id, type=q.type, question=q.question, model=model, result=result
+                id=q.id,
+                type=q.type,
+                question=q.question,
+                model=model,
+                config=config,
+                result=result,
             )
         except (DailyQuotaExceeded, RerankQuotaExceeded) as e:
             done = sum(r.result is not None for r in records)
             raise RunStopped(e, done, total) from None
         except LLMError as e:
             record = AgentRunRecord(
-                id=q.id, type=q.type, question=q.question, model=model, error=str(e)
+                id=q.id,
+                type=q.type,
+                question=q.question,
+                model=model,
+                config=config,
+                error=str(e),
             )
         _append(out, record)
         records.append(record)

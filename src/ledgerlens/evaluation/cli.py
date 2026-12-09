@@ -21,7 +21,7 @@ from ledgerlens.agent.graph import NUMBERS_DB, build_agent
 from ledgerlens.agent.llm import LLMError
 from ledgerlens.config import Settings
 from ledgerlens.embed import ModelUnavailable
-from ledgerlens.evaluation.agent_run import RunStopped, run_agent, summary
+from ledgerlens.evaluation.agent_run import RunStopped, agent_config, run_agent, summary
 from ledgerlens.evaluation.checks import check_questions, review_sheet
 from ledgerlens.evaluation.corpus import Corpus, StaleIndex, retrieval_function
 from ledgerlens.ratelimit import DailyQuotaExceeded
@@ -225,7 +225,8 @@ def agent_run(
         with cli_common.qdrant_errors(s):
             # No reranker fallback: a run uses one reranker, so a used-up Cohere cap stops it.
             agent = build_agent(s, cli_common.cache(s), rerank_fallback=False)
-            records = run_agent(selected, agent, s.agent_model, out, typer.echo)
+            config = agent_config(s, agent.system)
+            records = run_agent(selected, agent, s.agent_model, out, typer.echo, config=config)
     except typer.Exit:
         raise
     except RunStopped as e:
