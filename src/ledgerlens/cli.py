@@ -23,7 +23,7 @@ from ledgerlens.cli_common import require_manifest as _require_manifest
 from ledgerlens.cli_common import settings as _settings
 from ledgerlens.config import Company, Settings, load_companies, load_metric_map
 from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
-from ledgerlens.evaluation.cli import eval_retrieval, questions_app
+from ledgerlens.evaluation.cli import agent_run, eval_retrieval, questions_app
 from ledgerlens.ingest import IngestState, ingest_filings
 from ledgerlens.models import Filters, SearchHit
 from ledgerlens.numbers.facts import (
@@ -48,6 +48,7 @@ app = typer.Typer(
 )
 app.add_typer(questions_app, name="questions")
 app.command("eval-retrieval")(eval_retrieval)
+app.command("agent-run")(agent_run)
 
 
 @app.callback()

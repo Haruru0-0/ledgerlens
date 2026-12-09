@@ -4,19 +4,24 @@ questions) and `ledgerlens eval-retrieval`.
 This module must not import `ledgerlens.cli`, which imports it to register the commands.
 """
 
+import logging
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 import typer
 from ragprobe.evidence import EvidenceNotFound
 from ragprobe.questions import Question, load_questions, questions_digest, save_questions
 from ragprobe.runs import RunResult, load_run, markdown_table, run_retrieval, save_run
 
 from ledgerlens import cli_common
+from ledgerlens.agent.graph import NUMBERS_DB, build_agent
+from ledgerlens.agent.llm import LLMError
 from ledgerlens.config import Settings
 from ledgerlens.embed import ModelUnavailable
+from ledgerlens.evaluation.agent_run import RunStopped, run_agent, summary
 from ledgerlens.evaluation.checks import check_questions, review_sheet
 from ledgerlens.evaluation.corpus import Corpus, StaleIndex, retrieval_function
 from ledgerlens.ratelimit import DailyQuotaExceeded
@@ -188,6 +193,62 @@ def eval_retrieval(
         typer.echo(f"Wrote {table_path}")
     if stopped:
         raise typer.Exit(1)
+
+
+def agent_run(
+    dev: Annotated[bool, typer.Option("--dev", help="Only the dev questions.")] = False,
+    limit: Annotated[
+        int | None, typer.Option("--limit", min=1, help="Only the first N questions.")
+    ] = None,
+    questions: QuestionsFile = DEFAULT_QUESTIONS,
+    out: Annotated[Path | None, typer.Option(help="Result file (one line per question).")] = None,
+) -> None:
+    """Run the agent over the approved questions. Run again to continue after a stop."""
+    loaded = _load(questions)
+    selected = [q for q in loaded if q.reviewed and (q.dev or not dev)]
+    if limit is not None:
+        selected = selected[:limit]
+    if not selected:
+        cli_common.fail("No approved questions. Run `ledgerlens questions review`.", 1)
+    if out is None:
+        out = Path("eval/agent/dev.jsonl" if dev else "eval/agent/all.jsonl")
+    s = cli_common.settings()
+    if not s.gemini_api_key:
+        cli_common.fail(
+            "GEMINI_API_KEY is not set. Add it to .env (a free key comes from Google AI Studio).",
+            2,
+        )
+    if not (s.data_dir / NUMBERS_DB).is_file():
+        cli_common.fail("No numbers database. Run `ledgerlens load-numbers` first.", 1)
+    typer.echo(f"Questions: {len(selected)}; results in {out}")
+    try:
+        with cli_common.qdrant_errors(s):
+            # No reranker fallback: a run uses one reranker, so a used-up Cohere cap stops it.
+            agent = build_agent(s, cli_common.cache(s), rerank_fallback=False)
+            records = run_agent(selected, agent, s.agent_model, out, typer.echo)
+    except typer.Exit:
+        raise
+    except RunStopped as e:
+        if isinstance(e.cause, RerankQuotaExceeded):
+            typer.echo(str(e.cause), err=True)
+        else:
+            typer.echo(cli_common.quota_message(s), err=True)
+        cli_common.fail(f"{e.done} of {e.total} done; run again after the reset.", 1)
+    except (LLMError, ModelUnavailable, DailyQuotaExceeded, RerankQuotaExceeded) as e:
+        cli_common.fail(str(e), 1)
+    except httpx.HTTPError:
+        # The text of a network error can hold the request URL, so it is not shown.
+        cli_common.fail("Could not reach the network. Check your connection and try again.", 1)
+    except Exception as e:  # noqa: BLE001
+        # Never show the text: it can hold a key, a URL or a local path.
+        logging.getLogger(__name__).error("agent-run failed: %s", type(e).__name__)
+        cli_common.fail(
+            "Something went wrong during the run. Run again to continue; "
+            "if it repeats, check the log.",
+            1,
+        )
+    typer.echo()
+    typer.echo(summary(records))
 
 
 def _config(s: Settings, mode: SearchMode, rerank: RerankMode, *, filters: bool) -> dict[str, Any]:
