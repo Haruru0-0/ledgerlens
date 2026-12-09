@@ -16,6 +16,7 @@ from statistics import fmean
 from pydantic import BaseModel, ValidationError
 from ragprobe.questions import Question
 
+from ledgerlens.agent import prompts, tools
 from ledgerlens.agent.graph import Agent, AgentResult
 from ledgerlens.agent.llm import LLMError
 from ledgerlens.config import Settings
@@ -28,11 +29,17 @@ log = logging.getLogger(__name__)
 CLAIM_CHECK_VERSION = 2
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def agent_config(s: Settings, system: str) -> str:
     """A short fingerprint of everything that shapes an answer besides the model name.
 
     It covers the agent's limits, the search and reranker setup, the system prompt
-    text and the claim-check version. It holds no key: only whether Cohere is used.
+    text, the tool descriptions, the loop's fixed messages and the claim-check version.
+    It does not cover the data (a re-indexed collection or reloaded numbers). It holds
+    no key: only whether Cohere is used.
     """
     embed_model = s.local_embed_model if s.embed_provider == "local" else s.embed_model
     config = {
@@ -46,7 +53,10 @@ def agent_config(s: Settings, system: str) -> str:
         "reranker": f"cohere:{s.cohere_model}" if s.cohere_api_key else "none",
         "embed": f"{s.embed_provider}:{embed_model}",
         "collection": s.collection,
-        "system_prompt": hashlib.sha256(system.encode("utf-8")).hexdigest(),
+        "system_prompt": _digest(system),
+        # The tool declarations and the loop's fixed messages are sent to the model too.
+        "tools": _digest(json.dumps([t.model_dump(mode="json") for t in tools.tool_specs()])),
+        "messages": _digest(json.dumps([prompts.NUDGE, prompts.FINAL_CALL])),
     }
     text = json.dumps(config, sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

@@ -205,6 +205,12 @@ _SUBMIT_SPEC = ToolSpec(
     },
 )
 
+
+def tool_specs() -> list[ToolSpec]:
+    """Copies of every tool spec the model is given, `submit_answer` last."""
+    return [spec.model_copy(deep=True) for spec in [*_SPECS, _SUBMIT_SPEC]]
+
+
 _ARG_MODELS: dict[str, type[_Args]] = {
     "search_reports": _SearchArgs,
     "query_financials": _SqlArgs,

@@ -48,7 +48,8 @@ uv run ledgerlens agent-run --dev    # run the agent over the approved test ques
 `--limit N` for the first N, `--questions` for another file) and writes one line per question to
 `eval/agent/dev.jsonl` or `eval/agent/all.jsonl` (`--out` for another file), then prints a summary.
 It is resumable: run it again to continue, and it skips questions that already have a result from
-the same question text, model and agent setup (steps, search, reranker, prompt, claim check). A
+the same question text, model and agent setup (steps, search, reranker, prompt, tool texts, claim
+check; settings and code, not the data). A
 used-up daily limit (Gemini's or Cohere's) stops the run; it does not switch reranker midway.
 `search` also takes `--item`, `-k`, `--mode hybrid|dense` and `--rerank none|cohere|local|auto`.
 The default, `auto`, uses Cohere when a key is set and the local reranker otherwise or as a

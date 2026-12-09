@@ -403,6 +403,26 @@ def test_config_fingerprint_changes_with_prompt_and_claim_check(
     assert agent_config(s, "prompt") != base
 
 
+def test_config_fingerprint_changes_with_tool_text_and_loop_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ledgerlens.agent import prompts, tools
+
+    s = get_settings()
+    base = agent_config(s, "prompt")
+    changes = [
+        (tools._SPECS[0], "description", tools._SPECS[0].description + " More."),
+        (tools._SUBMIT_SPEC, "description", tools._SUBMIT_SPEC.description + " More."),
+        (prompts, "NUDGE", prompts.NUDGE + " Now."),
+        (prompts, "FINAL_CALL", prompts.FINAL_CALL + " Now."),
+    ]
+    for target, name, value in changes:
+        with monkeypatch.context() as m:
+            m.setattr(target, name, value)
+            assert agent_config(s, "prompt") != base, name
+        assert agent_config(s, "prompt") == base
+
+
 def test_config_fingerprint_holds_no_key() -> None:
     s = get_settings().model_copy(update={"cohere_api_key": "a-cohere-key"})
     config = agent_config(s, "prompt")
