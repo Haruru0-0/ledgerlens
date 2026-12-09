@@ -17,6 +17,11 @@ Known limits:
 - The scale word is not checked, so "12.2 million" passes for a source of 12.2
   billion. Only the digits must match.
 - Numbers written as words ("five billion") are not checked.
+- `query_financials` runs any SELECT, so `SELECT 612000000000 AS value` makes a SQL
+  source holding a number the model wrote itself. A claim citing it passes.
+- A claim with no numbers ("revenue declined sharply") passes on any valid citation.
+- A chunk with many numbers can match a small claim number by chance ("$400 billion"
+  against "400 employees").
 - A unit constant in a calculation is not checked, so a made-up whole number up to
   100 used as a factor ("* 25 / 100") passes. A calculation must still use at least
   one cited figure.

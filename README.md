@@ -28,7 +28,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Docker.
 | --- | --- |
 | `SEC_USER_AGENT` | `download` and `load-numbers`: your name and email, which SEC requires |
 | `COHERE_API_KEY` | optional: Cohere reranking |
-| `GEMINI_API_KEY` | `ask` (the language model), and `EMBED_PROVIDER=gemini` |
+| `GEMINI_API_KEY` | `ask` and `agent-run` (the language model), and `EMBED_PROVIDER=gemini` |
 
 ## Commands
 
@@ -40,9 +40,16 @@ uv run ledgerlens search "supply chain risks" --ticker AAPL --year 2023
 uv run ledgerlens ask "What was Apple's revenue in 2023?"   # answer with checked claims
 uv run ledgerlens questions check    # check test questions against the filings and DuckDB
 uv run ledgerlens eval-retrieval     # measure retrieval for four setups
+uv run ledgerlens agent-run --dev    # run the agent over the approved test questions
 ```
 
 `ask` also takes `--show-steps` (each step and the removed claims), `--json` and `--collection`.
+`agent-run` asks the agent every approved question (`--dev` for the dev questions only,
+`--limit N` for the first N, `--questions` for another file) and writes one line per question to
+`eval/agent/dev.jsonl` or `eval/agent/all.jsonl` (`--out` for another file), then prints a summary.
+It is resumable: run it again to continue, and it skips questions that already have a result from
+the same question text, model and agent setup (steps, search, reranker, prompt, claim check). A
+used-up daily limit (Gemini's or Cohere's) stops the run; it does not switch reranker midway.
 `search` also takes `--item`, `-k`, `--mode hybrid|dense` and `--rerank none|cohere|local|auto`.
 The default, `auto`, uses Cohere when a key is set and the local reranker otherwise or as a
 fallback. The local reranker downloads its model (about 1 GB) the first time it is used.

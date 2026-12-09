@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     agent_per_minute: PositiveInt = 10
     agent_per_day: PositiveInt = 250
     agent_max_output_tokens: PositiveInt = 2048
-    agent_max_steps: PositiveInt = 8  # model calls per question before it must answer
+    # Steps (turns of tool calls) per question before it must answer; a question makes up
+    # to agent_max_steps + 1 model calls.
+    agent_max_steps: PositiveInt = 8
     agent_max_rewrites: NonNegativeInt = 2  # query rewrites after weak search results
     agent_search_k: PositiveInt = 6  # chunks a search returns to the agent
     agent_search_candidates: PositiveInt = 30  # chunks fetched before reranking
