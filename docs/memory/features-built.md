@@ -38,7 +38,7 @@ Merged into `main` and pushed on 2026-12-08 (Tasks 1-4 at fe6fbb5, Tasks 5-7 at 
 | 10 | `eval/questions.jsonl`: 100 questions (40 text, 30 numbers, 20 multi-step, 10 unanswerable; dev 30), drafted from filing text only; all approved by the owner | done, reviewed after 1 fix round |
 | 11 | Baseline (40 text questions, filters on): dense r@10 0.725 / MRR 0.495; hybrid 0.850 / 0.681; hybrid+Cohere 0.900 / 0.857; hybrid+local 0.825 / 0.686. Repeatable after fix 7ad68b9. README section and `eval/results/` (2fc5e89) | done |
 
-## Plan 3 (`docs/tiered-powers/plans/2026-12-08-ledgerlens-p3-agent.md`, branch `plan3-agent`, not merged)
+## Plan 3 (`docs/tiered-powers/plans/2026-12-08-ledgerlens-p3-agent.md`, merged into `main` 2026-12-09 at 7e0ee31)
 
 | Task | What | State |
 |---|---|---|
@@ -55,4 +55,4 @@ Merged into `main` and pushed on 2026-12-08 (Tasks 1-4 at fe6fbb5, Tasks 5-7 at 
 | 11 | `ledgerlens agent-run`: resumable run over eval questions; Cohere or daily quota stops it cleanly and a later run resumes; no reranker switching | done, reviewed (231e933, approved) |
 | 12 | Dev run: 30 questions, 29 answered (26, then 3 more after the submit-retry fix 9a20e98), 1 correct refusal; about 113 calls in one day (about 11 min); resume re-run used 0 calls. Written up in `eval/agent/dev-run.md`; `eval/agent/dev.jsonl` | done |
 
-Final branch review fix wave (231e933..fb19991): calculations must rest on cited figures; `agent-run` results carry a settings fingerprint (changed settings re-run); quota message names the limit that ran out; Gemini turns of the same role are merged; empty replies are not cached; README has an `agent-run` section. Re-review found the free-constant rule too loose and too strict; round 2 (b43591d, e131402) narrowed it (free: whole 1-12, 100, 1e3..1e12; at least one cited figure required) and added tool descriptions to the fingerprint. Branch tip e131402, 1043 tests pass, not merged.
+Final branch review fix wave (231e933..fb19991): calculations must rest on cited figures; `agent-run` results carry a settings fingerprint (changed settings re-run); quota message names the limit that ran out; Gemini turns of the same role are merged; empty replies are not cached; README has an `agent-run` section. Re-review found the free-constant rule too loose and too strict; round 2 (b43591d, e131402) narrowed it (free: whole 1-12, 100, 1e3..1e12; at least one cited figure required) and added tool descriptions to the fingerprint. Branch tip e131402, 1043 tests pass.
