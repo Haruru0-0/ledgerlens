@@ -28,7 +28,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Docker.
 | --- | --- |
 | `SEC_USER_AGENT` | `download` and `load-numbers`: your name and email, which SEC requires |
 | `COHERE_API_KEY` | optional: Cohere reranking |
-| `GEMINI_API_KEY` | only with `EMBED_PROVIDER=gemini` (and later for the language model) |
+| `GEMINI_API_KEY` | `ask` and `agent-run` (the language model), and `EMBED_PROVIDER=gemini` |
 
 ## Commands
 
@@ -37,10 +37,20 @@ uv run ledgerlens download       # fetch the 10-K filings
 uv run ledgerlens load-numbers   # load XBRL figures into DuckDB
 uv run ledgerlens ingest         # chunk, embed and store; safe to run again
 uv run ledgerlens search "supply chain risks" --ticker AAPL --year 2023
+uv run ledgerlens ask "What was Apple's revenue in 2023?"   # answer with checked claims
 uv run ledgerlens questions check    # check test questions against the filings and DuckDB
 uv run ledgerlens eval-retrieval     # measure retrieval for four setups
+uv run ledgerlens agent-run --dev    # run the agent over the approved test questions
 ```
 
+`ask` also takes `--show-steps` (each step and the removed claims), `--json` and `--collection`.
+`agent-run` asks the agent every approved question (`--dev` for the dev questions only,
+`--limit N` for the first N, `--questions` for another file) and writes one line per question to
+`eval/agent/dev.jsonl` or `eval/agent/all.jsonl` (`--out` for another file), then prints a summary.
+It is resumable: run it again to continue, and it skips questions that already have a result from
+the same question text, model and agent setup (steps, search, reranker, prompt, tool texts, claim
+check; settings and code, not the data). A
+used-up daily limit (Gemini's or Cohere's) stops the run; it does not switch reranker midway.
 `search` also takes `--item`, `-k`, `--mode hybrid|dense` and `--rerank none|cohere|local|auto`.
 The default, `auto`, uses Cohere when a key is set and the local reranker otherwise or as a
 fallback. The local reranker downloads its model (about 1 GB) the first time it is used.
@@ -105,10 +115,20 @@ Four questions are missed by every setup. Reading what was retrieved instead:
 One more, **text-002** (Apple's supplier regions, 2021), is missed by plain hybrid, which returns
 neighbouring risk-factor paragraphs about single-source suppliers; Cohere ranks the right one.
 The common cause is vocabulary: the test questions were written not to reuse the filing's words.
-Query rewriting in the agent (Plan 3) is the planned answer.
+Query rewriting in the agent (Plan 3) is the answer; see the dev run in `eval/agent/dev-run.md`.
 
 While building the baseline, hybrid search turned out not to be repeatable: Qdrant's own fusion put
 tied results in a different order on each run. Fusion now runs in Python with a fixed tie rule.
+
+## Agent
+
+`ledgerlens ask` runs a LangGraph agent with four tools: `search_reports` (hybrid search with company,
+year and Item filters), `query_financials` (read-only SQL on the DuckDB figures), `list_metrics` and
+`calculate`. It rewrites a search that finds nothing (up to `AGENT_MAX_REWRITES`, default 2) and ends
+with a checked answer: every number in a claim must appear in the sources it cites, and claims that
+do not are removed. Default model `gemini-3.5-flash-lite` on the free tier (10 a minute, 250 a day).
+First look at 30 dev questions, read by hand: [eval/agent/dev-run.md](eval/agent/dev-run.md).
+It answered 29 of 30 (the other was the correct refusal for a company not covered). Scores come in Plan 4.
 
 ## Free tiers
 

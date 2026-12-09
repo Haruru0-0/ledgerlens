@@ -10,17 +10,20 @@ import httpx
 import typer
 from qdrant_client import QdrantClient
 
+from ledgerlens.agent.graph import NUMBERS_DB, AgentResult, StepRecord, build_agent
+from ledgerlens.agent.llm import LLMError, ToolCall, ToolResult
 from ledgerlens.cache import DiskCache
 from ledgerlens.chunking import chunk_section
 from ledgerlens.cli_common import cache as _cache
 from ledgerlens.cli_common import fail as _fail
 from ledgerlens.cli_common import qdrant_errors as _qdrant_errors
+from ledgerlens.cli_common import quota_message as _quota_message
 from ledgerlens.cli_common import require_embed_key as _require_embed_key
 from ledgerlens.cli_common import require_manifest as _require_manifest
 from ledgerlens.cli_common import settings as _settings
 from ledgerlens.config import Company, Settings, load_companies, load_metric_map
 from ledgerlens.embed import Bm25Embedder, ModelUnavailable, build_dense_embedder
-from ledgerlens.evaluation.cli import eval_retrieval, questions_app
+from ledgerlens.evaluation.cli import agent_run, eval_retrieval, questions_app
 from ledgerlens.ingest import IngestState, ingest_filings
 from ledgerlens.models import Filters, SearchHit
 from ledgerlens.numbers.facts import (
@@ -36,10 +39,16 @@ from ledgerlens.sec.download import EdgarSource, download_filings
 from ledgerlens.store import QdrantStore
 
 _SNIPPET_CHARS = 300
+_CALL_CHARS = 120
 
-app = typer.Typer(help="Agentic RAG over SEC 10-K filings.", no_args_is_help=True)
+app = typer.Typer(
+    help="Agentic RAG over SEC 10-K filings.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,  # a local holds Settings, and so the API keys
+)
 app.add_typer(questions_app, name="questions")
 app.command("eval-retrieval")(eval_retrieval)
+app.command("agent-run")(agent_run)
 
 
 @app.callback()
@@ -165,6 +174,103 @@ def search(
         typer.echo("No results.")
     for hit in hits:
         _print_hit(hit)
+
+
+@app.command()
+def ask(
+    question: str,
+    show_steps: Annotated[
+        bool, typer.Option("--show-steps", help="Also show each step and the removed claims.")
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the whole result as JSON, nothing else.")
+    ] = False,
+    collection: Annotated[str | None, typer.Option(help="Qdrant collection to search.")] = None,
+) -> None:
+    """Answer a question about the filings, with checked claims and sources."""
+    if not question.strip():
+        _fail("Give a question to ask.", 2)
+    s = _settings(collection)
+    if not s.gemini_api_key:
+        _fail(
+            "GEMINI_API_KEY is not set. Add it to .env (a free key comes from Google AI Studio).",
+            2,
+        )
+    if not (s.data_dir / NUMBERS_DB).is_file():
+        _fail("No numbers database. Run `ledgerlens load-numbers` first.", 1)
+    try:
+        with _qdrant_errors(s):
+            agent = build_agent(s, _cache(s), rerank_fallback=True)
+            result = agent.ask(question)
+    except typer.Exit:
+        raise
+    except DailyQuotaExceeded as e:
+        _fail(_quota_message(s, e), 1)
+    except (LLMError, ModelUnavailable, RerankQuotaExceeded) as e:
+        _fail(str(e), 1)
+    except httpx.HTTPError:
+        # The text of a network error can hold the request URL, so it is not shown.
+        _fail("Could not reach the network. Check your connection and try again.", 1)
+    except Exception as e:  # noqa: BLE001
+        # Never show the text: it can hold a key, a URL or a local path.
+        logging.getLogger(__name__).error("ask failed: %s", type(e).__name__)
+        _fail("Something went wrong while answering. Try again; if it repeats, check the log.", 1)
+    if as_json:
+        typer.echo(result.model_dump_json(indent=2))
+        return
+    typer.echo(result.answer)
+    typer.echo()
+    typer.echo(
+        f"Status: {result.status} · steps {len(result.steps)} · LLM calls {result.llm_calls} "
+        f"({result.cached_calls} cached) · {result.seconds:.1f} s"
+    )
+    if show_steps:
+        _print_steps(result)
+
+
+def _print_steps(result: AgentResult) -> None:
+    for record in result.steps:
+        typer.echo()
+        typer.echo(f"Step {record.step}")
+        for call in record.calls:
+            typer.echo("  " + _shorten(f"{call.name} {_args_text(call)}"))
+        for line in _result_lines(record):
+            typer.echo("    " + line)
+    if result.removed:
+        typer.echo()
+        typer.echo("Removed claims")
+        for claim in result.removed:
+            typer.echo(f"  - {claim.text} ({claim.problem or 'not supported'})")
+
+
+def _args_text(call: ToolCall) -> str:
+    return ", ".join(f"{k}={v}" for k, v in call.args.items())
+
+
+def _shorten(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= _CALL_CHARS else text[: _CALL_CHARS - 1] + "…"
+
+
+def _result_lines(record: StepRecord) -> list[str]:
+    return [_result_line(r) for r in record.results]
+
+
+def _result_line(result: ToolResult) -> str:
+    c = result.content
+    if "error" in c:
+        return _shorten(f"error: {c['error']}")
+    if isinstance(c.get("results"), list):
+        ids = [str(r.get("id")) for r in c["results"] if isinstance(r, dict)]
+        if not ids:
+            return "no results"
+        return ids[0] if len(ids) == 1 else f"{ids[0]}-{ids[-1]}"
+    if "rows" in c:
+        n = len(c["rows"])
+        return f"{c.get('id', 'Q')}: {n} row{'' if n == 1 else 's'}"
+    if "value" in c:
+        return _shorten(f"{c.get('id', 'K')}: {c['value']}")
+    return "ok"
 
 
 def _print_hit(hit: SearchHit) -> None:

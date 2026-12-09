@@ -37,3 +37,11 @@ Risks that follow from these: [[gotchas]].
 - Empty evidence groups are rejected: they would silently cap recall.
 - `baseline*.md` is rebuilt from all saved setup files in the results folder that used the same questions, so re-running one setup after a quota stop keeps the other rows.
 - Hybrid fusion runs in Python (`store._fuse`, Qdrant's RRF constant k=2, ties by point id), not Qdrant's server-side RRF, so results and reranker cache keys repeat exactly. Each side fetches twice its candidate count and sorts by (score, id).
+
+## Plan 3 (2026-12-08)
+- Agent model default `gemini-3.5-flash-lite`, 10/min and 250/day; Task 12 waits for the owner to confirm these in AI Studio.
+- `ask` falls back to no reranking if Cohere quota runs out; `agent-run` does not (quota error stops the run), so a run never mixes rerankers.
+- Only `langgraph.graph` is imported; no langchain code in `src/`.
+- Hybrid search now fuses client-side (RRF k=2, ties by point id) so runs repeat exactly.
+- A cited calculation counts as support only if its inputs match numbers in the claim's other cited sources (only whole 1-12, 100 and 1e3..1e12 are free, and one cited figure must appear). `agent-run` skips a question only if question, model and settings fingerprint match.
+- Owner confirmed `gemini-3.5-flash-lite`, 10 a minute and 250 a day in AI Studio (2026-12-09); the defaults stay.

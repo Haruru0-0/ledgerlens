@@ -54,3 +54,14 @@ See [[decisions]].
 - Amazon reports no R&D line ("Technology and infrastructure" is not R&D); JPMorgan reports "cash and due from banks". Cross-company questions name these exclusions.
 - Qdrant's server-side RRF returned tied results in a different order on each run (9 of 40 questions changed), which also broke Cohere cache hits. Fixed in 7ad68b9.
 - The local reranker download stalled for about 17 minutes on one file (no HF_TOKEN; Windows has no symlinks, so the HF cache copies files).
+
+## Plan 3 (2026-12-09)
+- The agent loop can send two user turns in a row to Gemini; not tried live. Check in the Task 12 run (fix: put the nudge in the same message).
+- A bad `submit_answer` is sent back once per step (fixed 9a20e98); on the forced last turn it still ends as incomplete.
+- Open `numbers.duckdb` only through `agent.sql`; a second connection with other settings fails.
+- `uv` is not on PATH here: add `$LOCALAPPDATA/Microsoft/WinGet/Links` and set `PYTHONIOENCODING=utf-8`.
+- `ask`: a persistent 429 still says the daily limit is reached, and `--json` ignores `--show-steps`.
+- `tests/agent/test_agent_sql.py::test_huge_list_cell_is_cut_fast` is a timing test that can fail under load; it passes alone.
+- Claim check: a cited calculation must use numbers from its cited sources, but a made-up whole number up to 12 can still act as a multiplier, and free constants can be combined into any number (listed in `answer.py` Known limits). It may also drop true claims (e.g. 0.441 vs "44.1%"); count removed claims in the Task 12 run.
+- Dev run: the model sometimes writes `submit_answer` claims as plain strings without source ids; fixed by returning an error and letting it retry.
+- Dev run: text-013's honest 12.8% claim was removed by the strict calculation rule (figure from a cited chunk not matched). Look in Plan 4.

@@ -5,10 +5,8 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator
-from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastembed import SparseEmbedding, SparseTextEmbedding, TextEmbedding
 from google import genai
@@ -16,7 +14,13 @@ from google.genai import errors, types
 
 from ledgerlens.cache import DiskCache
 from ledgerlens.config import Settings
-from ledgerlens.ratelimit import DailyQuotaExceeded, RateLimiter, TokenPacer, with_retry
+from ledgerlens.ratelimit import (
+    DailyQuotaExceeded,
+    RateLimiter,
+    TokenPacer,
+    pacific_today,
+    with_retry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +44,6 @@ _PACK_FRACTION = 0.75
 _TOKEN_WINDOW_S = 62
 # How a 429 names the tokens-per-minute quota, as opposed to the request quotas.
 _TOKEN_QUOTA = re.compile(r"tokens[ _]?per[ _]?minute|input_token", re.IGNORECASE)
-_PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
 class GeminiEmbedder:
@@ -82,7 +85,7 @@ class GeminiEmbedder:
             daily_cap=s.embed_per_day,
             state_path=s.data_dir / "ratelimit.json",
             name=_LIMITER_NAME,
-            today=_pacific_today,
+            today=pacific_today,
         )
         client = genai.Client(api_key=s.gemini_api_key)
         return cls(
@@ -215,11 +218,6 @@ def _normalise(vector: list[float]) -> list[float]:
     # Gemini only returns unit vectors at the full 3072 dimensions.
     norm = math.hypot(*vector)
     return [x / norm for x in vector]
-
-
-def _pacific_today(now: datetime | None = None) -> date:
-    """The date in Pacific time, where Gemini's daily quota resets at midnight."""
-    return (now or datetime.now(UTC)).astimezone(_PACIFIC).date()
 
 
 class ModelUnavailable(RuntimeError):

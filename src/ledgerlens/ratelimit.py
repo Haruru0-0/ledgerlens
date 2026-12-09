@@ -5,8 +5,16 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def pacific_today(now: datetime | None = None) -> date:
+    """The date in Pacific time, where Gemini's daily quotas reset at midnight."""
+    return (now or datetime.now(UTC)).astimezone(_PACIFIC).date()
 
 
 class DailyQuotaExceeded(Exception):

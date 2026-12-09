@@ -264,3 +264,8 @@ def test_local_model_load_failure_raises_model_unavailable(monkeypatch, tmp_path
     monkeypatch.setattr(rerank, "TextCrossEncoder", broken)
     with pytest.raises(ModelUnavailable, match="some/model"):
         LocalReranker("some/model", tmp_path).rerank("q", HITS, 3)
+
+
+def test_no_rerank_keeps_the_first_top_k():
+    assert rerank.NoRerank().rerank("q", HITS, 3) == HITS[:3]
+    assert rerank.NoRerank().rerank("q", [], 3) == []

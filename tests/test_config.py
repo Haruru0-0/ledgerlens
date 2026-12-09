@@ -136,7 +136,17 @@ _POSITIVE = [
     "cohere_per_minute",
     "cohere_per_month",
     "sec_per_second",
+    "agent_per_minute",
+    "agent_per_day",
+    "agent_max_output_tokens",
+    "agent_max_steps",
+    "agent_search_k",
+    "agent_search_candidates",
+    "sql_row_limit",
+    "sql_timeout_s",
 ]
+# Settings where 0 is allowed.
+_NON_NEGATIVE = ["agent_max_rewrites"]
 
 
 def test_every_numeric_setting_is_checked_to_be_positive() -> None:
@@ -144,9 +154,10 @@ def test_every_numeric_setting_is_checked_to_be_positive() -> None:
     for name, schema in Settings.model_json_schema()["properties"].items():
         options = [o for o in schema.get("anyOf", [schema]) if o.get("type") != "null"]
         if any(o.get("type") in ("integer", "number") for o in options):
-            assert all(o.get("exclusiveMinimum") == 0 for o in options), name
+            bound = "minimum" if name in _NON_NEGATIVE else "exclusiveMinimum"
+            assert all(o.get(bound) == 0 for o in options), name
             numeric.append(name)
-    assert sorted(numeric) == sorted(_POSITIVE)
+    assert sorted(numeric) == sorted(_POSITIVE + _NON_NEGATIVE)
 
 
 @pytest.mark.parametrize("name", _POSITIVE)
@@ -166,6 +177,28 @@ def test_one_is_an_accepted_count_or_size(
 ) -> None:
     monkeypatch.setenv(name.upper(), "1")
     assert getattr(settings(), name) == 1
+
+
+def test_agent_settings_defaults(no_env: None) -> None:
+    s = settings()
+    assert s.agent_model == "gemini-3.5-flash-lite"
+    assert (s.agent_per_minute, s.agent_per_day) == (10, 250)
+    assert s.agent_max_output_tokens == 2048
+    assert (s.agent_max_steps, s.agent_max_rewrites) == (8, 2)
+    assert (s.agent_search_k, s.agent_search_candidates) == (6, 30)
+    assert s.sql_row_limit == 50
+    assert s.sql_timeout_s == 5.0
+
+
+def test_zero_rewrites_is_accepted(no_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_MAX_REWRITES", "0")
+    assert settings().agent_max_rewrites == 0
+
+
+def test_zero_agent_calls_per_day_is_refused(no_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_PER_DAY", "0")
+    with pytest.raises(ValidationError):
+        settings()
 
 
 _ENV_EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
